@@ -9,6 +9,7 @@
     "data": "node scripts/build-data.mjs",
     "grid": "node scripts/build-grid.mjs",
     "test": "node test/geo.test.mjs",
-    "start": "node scripts/serve.mjs"
+    "start": "node scripts/serve.mjs",
+    "publish:pages": "node scripts/publish-pages.mjs"
   }
 }

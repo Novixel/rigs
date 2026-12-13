@@ -48,6 +48,16 @@ have published. It also runs on every push and on demand from the Actions tab. I
 (that gives a day-by-day rig history and stops GitHub from disabling the schedule after 60 quiet days), and
 deploys `public/`. One-time setup: **Settings → Pages → Source: GitHub Actions**.
 
+**Current state (2026-12-13):** GitHub Actions is blocked on the account by a billing lock, so Pages is set to
+*Deploy from a branch* → `gh-pages` / root instead, and that branch holds a copy of `public/`. To refresh the data by hand:
+
+```sh
+npm run publish:pages   # rebuild rigs.json, commit to main, push public/ to gh-pages
+```
+
+Once billing is fixed, switch back to the automatic daily workflow:
+`gh api -X PUT repos/Novixel/rigs/pages -f build_type=workflow`, then run the workflow once from the Actions tab.
+
 ## Caveats
 
 Rig positions come from regulator activity reports, not GPS. They can lag a day or more, and a rig whose last
