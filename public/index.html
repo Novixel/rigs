@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Where Is This Rig</title>
+  <meta name="description" content="Free rig locator and LSD / NTS converter for Alberta and BC.">
+  <meta name="theme-color" content="#0f1115">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preload" href="data/rigs.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/dls-townships.json" as="fetch" crossorigin>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map" aria-label="Map"></div>
+
+  <header class="top">
+    <form id="search" class="search" role="search" autocomplete="off">
+      <input id="q" type="search" inputmode="search" enterkeyhint="go"
+             placeholder="Rig, LSD, NTS, company…" aria-label="Search rigs or a location">
+      <button id="clear" type="button" class="icon-btn" aria-label="Clear" hidden>✕</button>
+    </form>
+    <button id="locate" class="fab" type="button" aria-label="My location" title="My location">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    </button>
+  </header>
+
+  <div class="layers" role="group" aria-label="Map layers">
+    <button type="button" data-base="street" class="on">Map</button>
+    <button type="button" data-base="sat">Satellite</button>
+    <button type="button" id="grid-toggle" class="on" title="Alberta township grid">Grid</button>
+  </div>
+
+  <section id="sheet" class="sheet" aria-live="polite">
+    <button id="handle" class="handle" type="button" aria-label="Expand or collapse panel"><span></span></button>
+    <div id="panel" class="panel"></div>
+  </section>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

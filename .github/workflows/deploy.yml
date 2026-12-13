@@ -1,0 +1,68 @@
+name: Update rig data and deploy
+
+# Served at https://novixel.ca/rigs/ (project site under the novixel.github.io custom domain).
+#
+# Regulator publish times (UTC): AER ST49 drilling list ~00:00, AER ST1 licences ~07:00,
+# BC rig activity list ~16:00. One daily run after all three catches every update.
+
+on:
+  schedule:
+    - cron: '37 16 * * *'      # daily, 09:37 Alberta time (MST)
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write    # the daily run commits rigs.json (keeps the schedule alive: GitHub disables
+                     # cron in public repos after 60 days without commits)
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # keeps downloaded AER archives + every daily licence file we've seen between runs
+      - uses: actions/cache@v4
+        with:
+          path: .cache
+          key: regulator-cache-${{ github.run_id }}
+          restore-keys: regulator-cache-
+      - run: npm test
+      - run: npm run data
+
+      # Scheduled/manual runs save the day's data to the repo: a rig history, and the commit
+      # that stops GitHub from switching the schedule off. Pushes skip this so your local
+      # branch never falls behind because of your own push.
+      - name: Commit today's rig data
+        if: github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/rigs.json
+          if git diff --cached --quiet; then echo "rig data unchanged"; exit 0; fi
+          git commit -m "Update rig data $(date -u +%Y-%m-%d)"
+          git pull --rebase -X theirs origin main
+          git push || echo "::warning::could not push rig data; the site still deploys"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
