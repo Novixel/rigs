@@ -1,11 +1,19 @@
 import {
   loadTownships, parseLocation, locate, describePoint, formatDLS, formatNTS,
 } from './geo.js';
+import { indexRig, matchRigs, queryTokens } from './search.js';
+import {
+  loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
+  parseDirections, distanceIn, odometer, gmapsRouteUrl, directionsText, MAX_WAYPOINTS,
+} from './sites.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const state = { rigs: [], byId: new Map(), meta: null, me: null, filter: 'all', view: { type: 'list' }, gridReady: false };
+const state = {
+  rigs: [], byId: new Map(), index: [], meta: null, me: null, filter: 'all', view: { type: 'list' }, gridReady: false,
+  sites: loadSites(), pick: null,
+};
 
 // ================================================================== map
 const map = L.map('map', { zoomControl: false, preferCanvas: true, worldCopyJump: false, maxZoom: 19 })
@@ -38,6 +46,7 @@ const grid = new AtsLayer('', { minZoom: 9, maxZoom: 19, className: 'ats', attri
 map.attributionControl.setPrefix(false);
 
 const rigLayer = L.layerGroup().addTo(map);
+const sitesLayer = L.layerGroup().addTo(map);
 const focusLayer = L.layerGroup().addTo(map);
 const meLayer = L.layerGroup().addTo(map);
 
@@ -79,17 +88,33 @@ function bearing(a, b) {
   return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(y, x) / r + 360) % 360) / 45) % 8];
 }
 const fmtKm = (k) => (k < 10 ? k.toFixed(1) : Math.round(k)) + ' km';
+const odo = (k) => `km ${Math.round(k * 10) / 10}`;
 const gmapsNav = (p) => `https://www.google.com/maps/dir/?api=1&destination=${p.lat.toFixed(6)},${p.lon.toFixed(6)}&travelmode=driving`;
 const gmapsView = (p) => `https://www.google.com/maps/search/?api=1&query=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
-function toast(msg) {
+function toast(msg, ms = 2400) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 2200);
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, ms);
+}
+async function copyText(text, done = 'Copied') {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('Copy not allowed here'); }
+}
+async function shareLink(title, url, text = title) {
+  if (navigator.share) { try { await navigator.share({ title, text, url }); } catch { /* cancelled */ } } else copyText(url, 'Link copied');
 }
 const sheet = $('#sheet');
-const setSheet = (mode) => { sheet.classList.toggle('full', mode === 'full'); sheet.classList.toggle('mini', mode === 'mini'); };
+const setSheet = (mode) => {
+  sheet.classList.toggle('full', mode === 'full'); sheet.classList.toggle('mini', mode === 'mini');
+  document.body.classList.toggle('sheet-mini', mode === 'mini');   // keeps the map attribution just above the sheet
+};
 $('#handle').addEventListener('click', () => setSheet(sheet.classList.contains('full') ? 'mini' : sheet.classList.contains('mini') ? '' : 'full'));
 
 // ================================================================== data
+function applyRigs(data) {
+  state.meta = data;
+  state.rigs = data.rigs.filter((r) => r.lat != null);
+  state.byId = new Map(state.rigs.map((r) => [r.id, r]));
+  state.index = state.rigs.map((r) => ({ r, ix: indexRig(r) }));
+}
 async function loadData() {
   const [rigs, twp] = await Promise.all([
     fetch('data/rigs.json').then((r) => r.json()).catch(() => null),
@@ -97,13 +122,32 @@ async function loadData() {
   ]);
   loadTownships(twp);
   state.gridReady = true;
-  if (rigs) {
-    state.meta = rigs;
-    state.rigs = rigs.rigs.filter((r) => r.lat != null);
-    state.byId = new Map(state.rigs.map((r) => [r.id, r]));
-  }
+  if (rigs) applyRigs(rigs);
   drawRigs();
   route();
+}
+
+// Refresh: newest published rig data + newest app version. The regulators' servers don't
+// allow browsers to fetch their files directly, so the data comes from our own published copy.
+let reloadOnNewVersion = false;
+navigator.serviceWorker?.addEventListener('controllerchange', () => { if (reloadOnNewVersion) location.reload(); });
+async function refresh(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    reloadOnNewVersion = true;
+    const reg = await navigator.serviceWorker?.getRegistration();
+    reg?.update().catch(() => {});
+    const res = await fetch('data/rigs.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    const before = state.meta?.generated;
+    applyRigs(data);
+    drawRigs();
+    toast(data.generated !== before ? `New data: ${state.rigs.length} rigs (published ${ago(data.generated)})`
+      : `Up to date. Latest data was published ${ago(data.generated)}`, 3500);
+  } catch { toast('No connection. Showing the data saved on this phone.', 3500); }
+  setTimeout(() => { reloadOnNewVersion = false; }, 8000);
+  render();
 }
 
 let shown = null;               // rigs currently drawn (null = all visible)
@@ -114,7 +158,7 @@ function drawRigs(list = shown) {
   for (const r of list || visibleRigs()) {
     const f = freshness(r.date);
     const m = L.circleMarker([r.lat, r.lon], {
-      radius: 8, weight: 2.5, color: '#0f1115', fillColor: COLORS[f], fillOpacity: 1,
+      radius: 8, weight: 2.5, color: '#0f1115', fillColor: COLORS[f], fillOpacity: 1, bubblingMouseEvents: false,
     }).on('click', () => go({ type: 'rig', id: r.id }));
     if (labels) m.bindTooltip(esc(r.name), { permanent: true, direction: 'right', offset: [8, 0], className: 'rig-label' });
     else m.bindTooltip(esc(r.name), { direction: 'top', className: 'rig-label' });
@@ -122,12 +166,10 @@ function drawRigs(list = shown) {
   }
 }
 let lastLabelState = false;
-map.on('zoomend', () => { const l = map.getZoom() >= 10; if (l !== lastLabelState) { lastLabelState = l; drawRigs(); } });
+map.on('zoomend', () => { const l = map.getZoom() >= 10; if (l !== lastLabelState) { lastLabelState = l; drawRigs(); drawSites(); } });
 
-function visibleRigs() {
-  const f = state.filter;
-  return state.rigs.filter((r) => f === 'all' || (f === 'AB' || f === 'BC' ? r.prov === f : r.contractor === f));
-}
+const isVisible = (r) => { const f = state.filter; return f === 'all' || (f === 'AB' || f === 'BC' ? r.prov === f : r.contractor === f); };
+const visibleRigs = () => state.rigs.filter(isVisible);
 
 // ================================================================== search
 const q = $('#q');
@@ -144,25 +186,62 @@ $('#search').addEventListener('submit', (e) => {
 });
 
 function searchRigs(text) {
-  const toks = text.toLowerCase().split(/\s+/).filter(Boolean);
-  let list = visibleRigs();
-  if (toks.length) {
-    list = list.filter((r) => {
-      const hay = `${r.name} ${r.contractorFull} ${r.operator} ${r.well} ${r.loc} ${r.uwi || ''} ${r.wa || ''} ${r.licence || ''} ${r.field || ''}`.toLowerCase();
-      return toks.every((t) => hay.includes(t));
-    });
-  }
-  if (state.me) list = list.map((r) => ({ r, d: distKm(state.me, r) })).sort((a, b) => a.d - b.d).map((x) => x.r);
-  else if (!toks.length) list = [...list].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  return list;
+  const newest = (a, b) => (b.r.date || '').localeCompare(a.r.date || '');
+  const nearest = (a, b) => distKm(state.me, a.r) - distKm(state.me, b.r);
+  const entries = state.index.filter((e) => isVisible(e.r));
+  if (!queryTokens(text).length) return entries.sort(state.me ? nearest : newest).map((e) => e.r);
+  return matchRigs(entries, text, state.me ? nearest : newest).map((e) => e.r);
 }
+
+// ================================================================== my sites
+const siteById = (id) => state.sites.find((s) => s.id === id);
+const siteNear = (p) => state.sites.find((s) => distKm(s, p) < 0.05);
+function persist() {
+  if (!saveSites(state.sites)) toast('Could not save: this browser’s storage is full or blocked', 4000);
+  navigator.storage?.persist?.().catch(() => {});   // ask the browser not to evict our data
+  drawSites();
+}
+function touch(site) { site.updated = Date.now(); persist(); }
+function addSite(fields) {
+  const s = cleanSite({ id: newId(), ...fields, updated: Date.now() });
+  state.sites.push(s);
+  persist();
+  return s;
+}
+
+function drawSites() {
+  sitesLayer.clearLayers();
+  const labels = map.getZoom() >= 10;
+  for (const s of state.sites) {
+    const m = L.marker([s.lat, s.lon], {
+      icon: L.divIcon({ className: 'site-pin', html: '★', iconSize: [30, 30], iconAnchor: [15, 15] }),
+      title: s.name, zIndexOffset: 500, bubblingMouseEvents: false,
+    }).on('click', () => go({ type: 'site', id: s.id }));
+    m.bindTooltip(esc(s.name), { permanent: labels, direction: 'right', offset: [14, 0], className: 'rig-label site-label' });
+    sitesLayer.addLayer(m);
+  }
+}
+
+// Tap-the-map mode for setting a route step's point.
+function startPick(site, i) {
+  state.pick = { id: site.id, i };
+  const bar = $('#pickbar');
+  bar.querySelector('span').textContent = `Tap the map where step ${i + 1} happens`;
+  bar.hidden = false;
+  setSheet('mini');
+}
+function endPick() { state.pick = null; $('#pickbar').hidden = true; setSheet(''); }
+$('#pickbar button').addEventListener('click', () => { endPick(); render(); });
 
 // ================================================================== views
 function go(view, { push = true } = {}) {
+  if (state.pick) endPick();
   state.view = view;
   if (push) {
     const h = view.type === 'rig' ? `#rig=${encodeURIComponent(view.id)}`
-      : view.type === 'place' ? `#q=${encodeURIComponent(view.query)}` : '#';
+      : view.type === 'place' ? `#q=${encodeURIComponent(view.query)}`
+        : view.type === 'sites' ? '#sites'
+          : view.type === 'site' && !view.shared ? `#site=${encodeURIComponent(view.id)}` : '#';
     if (location.hash !== h) history.pushState(null, '', h === '#' ? location.pathname + location.search : h);
   }
   render();
@@ -174,8 +253,16 @@ function goPlace(loc, query) {
   go({ type: 'place', loc, g, query: query || q.value || g.label });
 }
 function route() {
-  const h = decodeURIComponent(location.hash.slice(1));
+  const raw = location.hash.slice(1);
+  const h = decodeURIComponent(raw);
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
+  if (h === 'sites') return go({ type: 'sites' }, { push: false });
+  if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
+  if (raw.startsWith('share=')) {
+    const s = decodeShare(raw.slice(6));
+    if (s) return go({ type: 'site', id: s.id, shared: s }, { push: false });
+    toast('That shared link is damaged');
+  }
   if (h.startsWith('q=')) {
     const text = h.slice(2), loc = parseLocation(text);
     q.value = text; $('#clear').hidden = false;
@@ -191,8 +278,12 @@ function render() {
   const v = state.view;
   if (v.type === 'rig') return renderRig(state.byId.get(v.id));
   if (v.type === 'place') return renderPlace(v);
+  if (v.type === 'sites') return renderSites();
+  if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
+const panel = () => $('#panel');
+const on = (sel, ev, fn) => panel().querySelectorAll(sel).forEach((el) => el.addEventListener(ev, (e) => fn(el, e)));
 
 function renderList() {
   const text = q.value.trim();
@@ -208,22 +299,29 @@ function renderList() {
     html += `<button class="item goto" data-goto><span class="main"><div class="title">${g ? 'Go to ' + esc(g.label) : 'Not on the grid'}</div>
       <div class="sub">${loc.type === 'dls' && !loc.m ? 'Add a meridian (W4, W5, W6)' : g && !g.exact ? 'Estimated — outside Alberta survey data' : 'Show on map'}</div></span><span class="side">↵</span></button>`;
   }
+  if (!text) {
+    html += `<div class="toprow">
+      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}</button>
+      <button class="btn small" data-refresh>↻ Refresh data</button></div>`;
+  }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
-    <span>${m ? 'Updated ' + ago(m.generated) : 'Loading…'}</span></div>`;
+    <span>${m ? 'Data from ' + ago(m.generated) : 'Loading…'}</span></div>`;
   html += `<div class="chips">${[['all', 'All'], ['AB', 'Alberta'], ['BC', 'BC'], ...contractors.slice(0, 14).map(([c, n]) => [c, `${c} ${n}`])]
     .map(([k, label]) => `<button class="chip ${state.filter === k ? 'on' : ''}" data-filter="${esc(k)}">${esc(label)}</button>`).join('')}</div>`;
-  if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number, company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
+  if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
   html += '<ul class="list">' + hits.slice(0, 150).map(rigItem).join('') + '</ul>';
   if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
   html += footer();
-  $('#panel').innerHTML = html;
-  $('#panel').querySelector('[data-goto]')?.addEventListener('click', () => loc && goPlace(loc, text));
-  $('#panel').querySelectorAll('[data-filter]').forEach((b) => b.addEventListener('click', () => {
+  panel().innerHTML = html;
+  on('[data-goto]', 'click', () => loc && goPlace(loc, text));
+  on('[data-sites]', 'click', () => go({ type: 'sites' }));
+  on('[data-refresh]', 'click', (b) => refresh(b));
+  on('[data-filter]', 'click', (b) => {
     state.filter = state.filter === b.dataset.filter ? 'all' : b.dataset.filter;
     render();
     const vis = visibleRigs();
     if (vis.length && state.filter !== 'all') map.fitBounds(L.latLngBounds(vis.map((r) => [r.lat, r.lon])).pad(0.1), { maxZoom: 10 });
-  }));
+  });
   bindRigItems();
 }
 
@@ -236,29 +334,30 @@ function rigItem(r) {
     <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, r)}` : `<b>${esc(r.prov)}</b>`}<br>${ago(r.date)}</span>
   </button></li>`;
 }
-function bindRigItems() {
-  $('#panel').querySelectorAll('[data-rig]').forEach((b) => b.addEventListener('click', () => go({ type: 'rig', id: b.dataset.rig })));
-}
+function bindRigItems() { on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig })); }
 
 function actionButtons(p, label) {
+  const saved = siteNear(p);
   return `<div class="actions">
     <a class="btn primary" href="${gmapsNav(p)}" target="_blank" rel="noopener">Navigate in Google Maps</a>
     <a class="btn" href="${gmapsView(p)}" target="_blank" rel="noopener">Open pin</a>
     <button class="btn" data-share>Share</button>
     <button class="btn" data-copy="${esc(label)}">Copy location</button>
     <button class="btn" data-copy="${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}">Copy lat/lon</button>
+    ${saved ? `<button class="btn save on" data-open-site="${esc(saved.id)}">★ Saved: ${esc(saved.name)}</button>`
+    : '<button class="btn save" data-save>☆ Save as my site</button>'}
   </div>`;
 }
-function bindActions(title) {
-  $('#panel').querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); } catch { toast(b.dataset.copy); }
-  }));
-  $('#panel').querySelector('[data-share]')?.addEventListener('click', async () => {
-    const url = location.href;
-    if (navigator.share) { try { await navigator.share({ title, text: title, url }); } catch { /* cancelled */ } }
-    else { await navigator.clipboard.writeText(url).catch(() => {}); toast('Link copied'); }
+function bindActions(title, saveFields) {
+  on('[data-copy]', 'click', (b) => copyText(b.dataset.copy));
+  on('[data-share]', 'click', () => shareLink(title, location.href));
+  on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
+  on('[data-open-site]', 'click', (b) => go({ type: 'site', id: b.dataset.openSite }));
+  on('[data-save]', 'click', () => {
+    const s = addSite(saveFields);
+    toast('Saved to My sites. Add notes or a route.', 3000);
+    go({ type: 'site', id: s.id });
   });
-  $('#panel').querySelector('[data-back]')?.addEventListener('click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
 }
 
 function renderRig(r) {
@@ -270,7 +369,7 @@ function renderRig(r) {
     ? '<div class="note">Surface location not published yet. This is the well’s bottom-hole LSD, and the lease can be 1–3 km away. Check the satellite view.</div>' : '';
   const where = describePoint(r.lat, r.lon);
   const alt = r.prov === 'AB' || !where.dls ? '' : `<small>DLS ≈ ${esc(formatDLS(where.dls))}</small>`;
-  $('#panel').innerHTML = `<div class="card">
+  panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ All rigs</button>
     <h2>${esc(r.name)}</h2>
     <div class="status"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
@@ -292,10 +391,14 @@ function renderRig(r) {
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
     ${footer()}
   </div>`;
-  bindActions(`${r.name} — ${r.loc}`);
-  L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false }).addTo(focusLayer);
+  bindActions(`${r.name} — ${r.loc}`, {
+    name: `${r.name} · ${r.operator ? r.operator.replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim() : r.well}`,
+    lat: r.lat, lon: r.lon, loc: r.loc || '', rigId: r.id,
+    notes: `Well: ${r.well}${r.licence ? `\nLicence: ${r.licence}` : ''}${r.wa ? `\nWA: ${r.wa}` : ''}`,
+  });
+  L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
   const g = r.loc && locate(parseLocation(r.loc) || {});
-  if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12 }).addTo(focusLayer);
+  if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12, interactive: false }).addTo(focusLayer);
   flyTo(p, 14);
 }
 
@@ -308,7 +411,7 @@ function renderPlace(v) {
   if (loc.type !== 'nts' && where.nts) other.push(`NTS ${formatNTS(where.nts)}`);
   const near = state.rigs.map((r) => ({ r, d: distKm(p, r) })).filter((x) => x.d < 25).sort((a, b) => a.d - b.d).slice(0, 5);
   const d = state.me ? distKm(state.me, p) : null;
-  $('#panel').innerHTML = `<div class="card">
+  panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
     <div class="loc">${esc(g.label)}<small>${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)} of you` : ''}</small>
       ${other.map((o) => `<small>${esc(o)}</small>`).join('')}</div>
@@ -318,13 +421,233 @@ function renderPlace(v) {
     ${near.length ? `<h3>Rigs nearby</h3><ul class="list">${near.map(({ r }) => rigItem(r)).join('')}</ul>` : ''}
     ${footer()}
   </div>`;
-  bindActions(g.label);
+  bindActions(g.label, { name: g.label, lat: g.lat, lon: g.lon, loc: g.label });
   bindRigItems();
-  if (g.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15 }).addTo(focusLayer);
-  else L.circleMarker([g.lat, g.lon], { radius: 10, color: '#ff7a1a', weight: 3, fillOpacity: 0.3 }).addTo(focusLayer);
+  if (g.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15, interactive: false }).addTo(focusLayer);
+  else L.circleMarker([g.lat, g.lon], { radius: 10, color: '#ff7a1a', weight: 3, fillOpacity: 0.3, interactive: false }).addTo(focusLayer);
   const zoom = loc.type === 'latlon' ? 15 : loc.type === 'nts' ? (loc.q ? 15 : 14) : loc.lsd ? 15 : loc.qs ? 14 : 13;
   flyTo(p, zoom);
   if (loc.type === 'dls' && navigator.onLine) refineExact(loc, v);
+}
+
+// ---------------------------------------------------------------- My sites list
+function renderSites() {
+  const list = [...state.sites].sort(state.me ? (a, b) => distKm(state.me, a) - distKm(state.me, b) : (a, b) => b.updated - a.updated);
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>My sites</h2>
+    <div class="meta"><span>${list.length} saved on this phone${state.me ? ' · nearest first' : ''}</span></div>
+    ${list.length ? `<ul class="list">${list.map((s) => {
+    const d = state.me ? distKm(state.me, s) : null;
+    const n = s.route.steps.length;
+    return `<li><button class="item" data-site="${esc(s.id)}"><span class="star" aria-hidden="true">★</span>
+        <span class="main"><div class="title">${esc(s.name)}</div>
+        <div class="sub">${esc(s.loc || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`)}${n ? ` · route, ${n} step${n === 1 ? '' : 's'}` : ''}${s.notes ? ' · notes' : ''}</div></span>
+        <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, s)}` : ''}</span></button></li>`;
+  }).join('')}</ul>`
+    : '<div class="empty">No saved sites yet. Open a rig or tap a spot on the map, then tap “☆ Save as my site”.</div>'}
+    <div class="actions">
+      <button class="btn" data-export ${list.length ? '' : 'disabled'}>Back up to a file</button>
+      <button class="btn" data-import>Restore from a file</button>
+    </div>
+    <input type="file" accept=".json,application/json" data-file hidden>
+    <p class="hint">Sites, notes and routes are stored in this browser on this phone only. Nothing is uploaded.
+      Clearing browser data removes them, so back up now and then. To send a site to your crew, open it and tap Share.</p>
+  </div>`;
+  on('[data-back]', 'click', () => go({ type: 'list' }));
+  on('[data-site]', 'click', (b) => go({ type: 'site', id: b.dataset.site }));
+  on('[data-export]', 'click', exportSites);
+  on('[data-import]', 'click', () => panel().querySelector('[data-file]').click());
+  on('[data-file]', 'change', (input) => importSites(input.files[0]));
+  if (list.length) fitPoints(list.map((s) => [s.lat, s.lon]), 12);
+}
+
+function exportSites() {
+  const blob = new Blob([JSON.stringify({ app: 'rigs', version: 1, exported: new Date().toISOString(), sites: state.sites }, null, 1)],
+    { type: 'application/json' });
+  const a = Object.assign(document.createElement('a'), {
+    href: URL.createObjectURL(blob), download: `my-rig-sites-${new Date().toISOString().slice(0, 10)}.json`,
+  });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function importSites(file) {
+  if (!file) return;
+  try {
+    const j = JSON.parse(await file.text());
+    const incoming = Array.isArray(j) ? j : Array.isArray(j?.sites) ? j.sites : [];
+    const { list, added, updated } = mergeSites(state.sites, incoming);
+    state.sites = list;
+    persist();
+    toast(added || updated ? `Restored: ${added} new, ${updated} updated` : 'Nothing new in that file', 3000);
+  } catch { toast('That file isn’t a sites backup', 3000); }
+  render();
+}
+
+// ---------------------------------------------------------------- one site
+function renderSite(s, v) {
+  if (!s) return go({ type: 'sites' }, { push: false });
+  const shared = !!v.shared;
+  const mine = shared ? siteById(s.id) : s;
+  const steps = s.route.steps;
+  const { starts, total } = odometer(steps);
+  const pts = steps.filter((x) => x.lat != null).length;
+  const d = state.me ? distKm(state.me, s) : null;
+  const ro = shared ? 'readonly' : '';
+  const edit = v.edit && !shared;
+
+  const routeView = steps.length ? `<ol class="route">
+      ${s.route.start ? `<li class="ends"><span class="km">${odo(0)}</span><span class="txt">Start: ${esc(s.route.start)}</span></li>` : ''}
+      ${steps.map((st, i) => `<li><span class="km">${odo(starts[i])}</span><span class="txt"><b>${i + 1}.</b> ${esc(st.text)}
+        ${st.km ? `<em>${Math.round(st.km * 10) / 10} km</em>` : ''}</span>${st.lat != null ? '<span class="pinned" title="Point set on map">●</span>' : ''}</li>`).join('')}
+      <li class="ends"><span class="km">${odo(total)}</span><span class="txt">Arrive: ${esc(s.name)}</span></li></ol>`
+    : `<p class="hint">No route yet. Add the turns your crew has to take (compliance routes, road bans, the gate to use).
+      Set a map point on each turn and Google Maps will be sent through them.</p>`;
+
+  const routeEdit = `<label class="field">Start from<input data-f="start" value="${esc(s.route.start)}" maxlength="200"
+      placeholder="e.g. Dawson Creek, Hwy 97 &amp; Hwy 2"></label>
+    <ol class="route edit">${steps.map((st, i) => `<li data-i="${i}">
+      <span class="km" data-odo="${i}">${odo(starts[i])}</span>
+      <div class="stepbox">
+        <input data-step-text="${i}" value="${esc(st.text)}" maxlength="300" placeholder="e.g. Right on RR 64" aria-label="Step ${i + 1}">
+        <div class="steptools">
+          <label class="kmfield"><input data-step-km="${i}" type="number" inputmode="decimal" min="0" step="0.1" value="${st.km ?? ''}" placeholder="0" aria-label="Step ${i + 1} distance in km"> km</label>
+          <button type="button" class="tool ${st.lat != null ? 'on' : ''}" data-pick="${i}">${st.lat != null ? '● Point set' : '📍 Set point'}</button>
+          <button type="button" class="tool" data-up="${i}" aria-label="Move step ${i + 1} up" ${i ? '' : 'disabled'}>↑</button>
+          <button type="button" class="tool" data-down="${i}" aria-label="Move step ${i + 1} down" ${i < steps.length - 1 ? '' : 'disabled'}>↓</button>
+          <button type="button" class="tool" data-del="${i}" aria-label="Remove step ${i + 1}">✕</button>
+        </div></div></li>`).join('')}</ol>
+    <div class="actions"><button class="btn" data-add-step>+ Add a step</button>
+      <button class="btn" data-clear-route ${steps.length ? '' : 'disabled'}>Clear route</button></div>
+    <label class="field">Type or paste directions
+      <textarea data-paste rows="4" placeholder="From Dawson Creek go 5 km then right 60 km then left 7 km to the cool road&#10;Down that road 5 km&#10;Right into site"></textarea></label>
+    <button class="btn" data-paste-add>Add these as steps</button>
+    <p class="hint">One step per line, or join them with “then”. Distances like “60 km” or “800 m” are picked up automatically and
+      added up as an odometer (“at km 65, turn left”). Set a point on the map for each turn: Google Maps takes up to ${MAX_WAYPOINTS}.</p>`;
+
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ ${shared ? 'Rigs' : 'My sites'}</button>
+    ${shared ? `<div class="note">Shared with you. ${mine ? 'You already have this site; saving replaces your copy.' : 'Save it to keep it on this phone.'}</div>
+      <div class="actions"><button class="btn primary" data-keep>★ ${mine ? 'Replace my copy' : 'Save to my sites'}</button></div>` : ''}
+    <input class="title-input" data-f="name" value="${esc(s.name)}" maxlength="120" aria-label="Site name" ${ro}>
+    <div class="loc">${esc(s.loc || '')}<small>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, s)} of you` : ''}</small></div>
+    <div class="actions">
+      ${pts ? `<a class="btn primary" href="${gmapsRouteUrl(s)}" target="_blank" rel="noopener">Navigate via my route (${Math.min(pts, MAX_WAYPOINTS)} turn${pts === 1 ? '' : 's'})</a>
+        <a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
+    : `<a class="btn primary" href="${gmapsNav(s)}" target="_blank" rel="noopener">Navigate in Google Maps</a>`}
+      <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
+      <button class="btn" data-share-site>Share site</button>
+      <button class="btn" data-copy-dir>Copy as text</button>
+      ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
+    </div>
+    ${pts > MAX_WAYPOINTS ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} turn points, so ${pts - MAX_WAYPOINTS} of yours are skipped evenly. Follow the written steps too.</div>` : ''}
+    ${pts ? '<div class="note">If Google Maps opens in a browser instead of the app, it only follows the first 3 points.</div>' : ''}
+    <h3>Notes</h3>
+    <textarea class="notes" data-f="notes" rows="4" maxlength="5000" ${ro}
+      placeholder="Gate code, site contact, check-in procedure, hazards, radio channel…">${esc(s.notes)}</textarea>
+    <h3 class="routehead">Route${steps.length ? ` · ${odo(total)}` : ''}
+      ${shared ? '' : `<button class="link" data-edit>${edit ? 'Done' : steps.length ? 'Edit' : 'Add a route'}</button>`}</h3>
+    ${edit ? routeEdit : routeView}
+    ${shared ? '' : '<div class="actions"><button class="btn danger" data-delete>Delete site</button></div>'}
+  </div>`;
+
+  on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
+  on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
+  on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
+  on('[data-share-site]', 'click', () => shareLink(s.name, `${location.origin}${location.pathname}#share=${encodeShare(s)}`, `${s.name}: location, notes and route`));
+  on('[data-keep]', 'click', () => {
+    const copy = cleanSite({ ...s, updated: Date.now() });
+    state.sites = [...state.sites.filter((x) => x.id !== copy.id), copy];
+    persist();
+    toast('Saved to My sites');
+    history.replaceState(null, '', `#site=${encodeURIComponent(copy.id)}`);
+    go({ type: 'site', id: copy.id }, { push: false });
+  });
+
+  drawSiteRoute(s);
+  if (!v.fitted) { v.fitted = true; fitSite(s); }
+  if (shared) return;
+
+  // ---- editing (saved sites only). Inputs save as you type; no re-render, so focus stays put.
+  let timer;
+  const saveSoon = () => { clearTimeout(timer); timer = setTimeout(() => touch(s), 400); };
+  const refreshOdo = () => {
+    const o = odometer(s.route.steps);
+    panel().querySelectorAll('[data-odo]').forEach((el) => { el.textContent = odo(o.starts[+el.dataset.odo]); });
+  };
+  on('[data-f]', 'input', (el) => {
+    const f = el.dataset.f;
+    if (f === 'start') s.route.start = el.value; else s[f] = el.value;
+    saveSoon();
+  });
+  on('[data-f="name"]', 'change', (el) => { if (!el.value.trim()) { el.value = s.name = 'Saved site'; } touch(s); });
+  on('[data-step-text]', 'input', (el) => { s.route.steps[+el.dataset.stepText].text = el.value; saveSoon(); });
+  on('[data-step-text]', 'change', (el) => {         // "right 60 km" fills the km box if it's empty
+    const st = s.route.steps[+el.dataset.stepText];
+    const k = distanceIn(st.text);
+    if (st.km == null && k != null) {
+      st.km = k;
+      panel().querySelector(`[data-step-km="${el.dataset.stepText}"]`).value = k;
+      refreshOdo(); touch(s);
+    }
+  });
+  on('[data-step-km]', 'input', (el) => {
+    const k = parseFloat(el.value);
+    s.route.steps[+el.dataset.stepKm].km = Number.isFinite(k) && k >= 0 ? k : null;
+    refreshOdo(); saveSoon();
+  });
+  const redraw = () => { touch(s); render(); };
+  on('[data-edit]', 'click', () => { v.edit = !v.edit; render(); });
+  on('[data-delete]', 'click', () => {
+    if (!confirm(`Delete “${s.name}” and its notes and route? This can’t be undone.`)) return;
+    state.sites = state.sites.filter((x) => x.id !== s.id);
+    persist();
+    go({ type: 'sites' });
+  });
+  on('[data-add-step]', 'click', () => {
+    s.route.steps.push({ text: '', km: null, lat: null, lon: null });
+    redraw();
+    panel().querySelector(`[data-step-text="${s.route.steps.length - 1}"]`)?.focus();
+  });
+  on('[data-clear-route]', 'click', () => {
+    if (confirm('Remove every step of this route?')) { s.route.steps = []; redraw(); }
+  });
+  on('[data-paste-add]', 'click', () => {
+    const add = parseDirections(panel().querySelector('[data-paste]').value);
+    if (!add.length) return toast('Type some directions first');
+    s.route.steps.push(...add.slice(0, 40 - s.route.steps.length));
+    redraw();
+    toast(`Added ${add.length} step${add.length === 1 ? '' : 's'}. Now set a map point on each turn.`, 3500);
+  });
+  on('[data-del]', 'click', (b) => { s.route.steps.splice(+b.dataset.del, 1); redraw(); });
+  on('[data-up]', 'click', (b) => { const i = +b.dataset.up; [s.route.steps[i - 1], s.route.steps[i]] = [s.route.steps[i], s.route.steps[i - 1]]; redraw(); });
+  on('[data-down]', 'click', (b) => { const i = +b.dataset.down; [s.route.steps[i + 1], s.route.steps[i]] = [s.route.steps[i], s.route.steps[i + 1]]; redraw(); });
+  on('[data-pick]', 'click', (b) => startPick(s, +b.dataset.pick));
+}
+
+function drawSiteRoute(s) {
+  const pts = s.route.steps.map((st, i) => ({ ...st, n: i + 1 })).filter((st) => st.lat != null);
+  if (pts.length) {
+    L.polyline([...pts.map((p) => [p.lat, p.lon]), [s.lat, s.lon]], { color: '#ff7a1a', weight: 4, opacity: 0.9, dashArray: '8 8', interactive: false })
+      .addTo(focusLayer);
+  }
+  for (const p of pts) {
+    L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'step-pin', html: String(p.n), iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false, keyboard: false })
+      .addTo(focusLayer);
+  }
+  L.circleMarker([s.lat, s.lon], { radius: 18, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
+}
+function fitSite(s) {
+  const pts = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
+  if (!pts.length) return flyTo(s, 14);
+  fitPoints([...pts, [s.lat, s.lon]], 15);
+}
+/** Fit the map to points, keeping them clear of the search bar and the sheet / side panel. */
+function fitPoints(latlngs, maxZoom) {
+  const narrow = innerWidth < 820;
+  map.fitBounds(L.latLngBounds(latlngs), {
+    paddingTopLeft: narrow ? [30, 80] : [430, 40], paddingBottomRight: narrow ? [30, sheet.offsetHeight + 20] : [40, 40], maxZoom,
+  });
 }
 
 // When online, swap our estimated outline for the official ATS polygon (Alberta only).
@@ -338,7 +661,7 @@ async function refineExact(loc, v) {
     const j = await fetch(url, { signal: AbortSignal.timeout(4000) }).then((r) => r.json());
     if (state.view !== v || !j.features?.length) return;
     focusLayer.clearLayers();
-    L.geoJSON(j, { style: { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15 } }).addTo(focusLayer);
+    L.geoJSON(j, { style: { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15 }, interactive: false }).addTo(focusLayer);
   } catch { /* offline or slow: keep the estimate */ }
 }
 
@@ -360,10 +683,16 @@ function footer() {
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }
 
-// ================================================================== map tap → what LSD is this?
+// ================================================================== map tap → what LSD is this? (or set a route point)
 map.on('click', (e) => {
-  if (!state.gridReady) return;
   const { lat, lng } = e.latlng;
+  if (state.pick) {
+    const s = siteById(state.pick.id), st = s?.route.steps[state.pick.i];
+    if (st) { st.lat = lat; st.lon = lng; touch(s); toast(`Step ${state.pick.i + 1} point set`); }
+    endPick();
+    return render();
+  }
+  if (!state.gridReady) return;
   const w = describePoint(lat, lng);
   const loc = w.dls ? { ...w.dls } : w.nts ? w.nts : { type: 'latlon', lat, lon: lng };
   const g = locate(loc) || { lat, lon: lng, label: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, exact: true };
@@ -387,14 +716,15 @@ $('#locate').addEventListener('click', () => {
     state.me = { lat, lon };
     meLayer.clearLayers();
     L.circle([lat, lon], { radius: accuracy, color: '#4aa3ff', weight: 1, fillOpacity: 0.1, interactive: false }).addTo(meLayer);
-    meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1 }).addTo(meLayer);
+    meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1, interactive: false }).addTo(meLayer);
     $('#locate').classList.add('active');
     if (firstFix) { firstFix = false; flyTo(state.me, 11); }
-    if (state.view.type === 'list') render();
+    if (state.view.type === 'list' || state.view.type === 'sites') render();
   }, (err) => { toast(err.code === 1 ? 'Location permission denied' : 'Could not get location'); }, { enableHighAccuracy: true, maximumAge: 15000 });
 });
 
 // ================================================================== boot
+drawSites();
 render();
 loadData().catch((e) => { console.error(e); toast('Could not load data'); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

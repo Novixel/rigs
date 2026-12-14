@@ -1,14 +1,14 @@
 // Offline support: the app shell and LSD grid work with no signal; rig data is
 // network-first so it's fresh when possible; visited map tiles are kept for the field.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles'; // prefixed: novixel.ca is shared with other apps
-const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'manifest.webmanifest',
+const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'icons/icon.svg', 'icons/icon-192.png',
   'data/dls-townships.json'];
 const MAX_TILES = 1500;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {

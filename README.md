@@ -11,6 +11,16 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 - **Works offline**: LSD/NTS conversion runs on the phone. The app shell, the grid, the last rig data and the map tiles you've viewed are cached.
   Install it from the browser menu ("Add to Home screen") and it behaves like an app.
 - **Shareable links**: `…/#rig=PRECISION-309` or `…/#q=15-31-42-6 W5`. Text a link to the crew.
+- **Forgiving search**: "PD 534", "pd534", "ovintiv 534", "ens 141" and small typos ("ovintive") all work. An exact rig number
+  ranks first, and rigs that only contain the digits in a licence are dropped. Shorthand lives in `ALIASES` in `public/search.js`.
+- **My sites**: save any rig location, LSD or map spot with notes (gate codes, contacts, check-in). They're stored in this browser
+  only (`localStorage`, key `rigs-sites-v1`). You can back up to or restore from a JSON file, and send a site to the crew as a link
+  (`#share=…`). The whole site travels inside the link, so no server is needed.
+- **Required routes**: each site can hold step-by-step directions ("right 60 km, then left 7 km to the cool road"), pasted or
+  typed. Distances add up as an odometer. Tap the map to set a point on each turn, and **Navigate via my route** sends them to
+  Google Maps as waypoints (Google takes up to 9, or 3 when it opens in a phone browser instead of the app).
+- **Refresh data**: fetches the newest published `rigs.json` and app version. Browsers can't fetch the regulators' files directly
+  (no CORS), so new data appears after the next publish.
 
 ## How it works
 
@@ -18,12 +28,15 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 public/            static site (no framework, no build step)
   index.html  app.js  style.css  sw.js
   geo.js           DLS + NTS engine (shared with the Node scripts)
+  search.js        rig search: aliases, typo tolerance, ranking
+  sites.js         My sites: storage, share links, route parsing, Google waypoints
   data/rigs.json           built by scripts/build-data.mjs
   data/dls-townships.json  built by scripts/build-grid.mjs
 scripts/
   build-data.mjs   AER ST49 + ST1, BCER rig list + well layer  →  rigs.json   (~15 s)
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
-test/geo.test.mjs  checks the converters against official government coordinates
+test/geo.test.mjs       checks the converters against official government coordinates
+test/features.test.mjs  search ranking, directions parsing, share links, site storage
 ```
 
 Data sources, formats and accuracy numbers are in [docs/RESEARCH.md](docs/RESEARCH.md).

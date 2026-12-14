@@ -8,7 +8,7 @@
   "scripts": {
     "data": "node scripts/build-data.mjs",
     "grid": "node scripts/build-grid.mjs",
-    "test": "node test/geo.test.mjs",
+    "test": "node test/geo.test.mjs && node test/features.test.mjs",
     "start": "node scripts/serve.mjs",
     "publish:pages": "node scripts/publish-pages.mjs"
   }
