@@ -4,11 +4,13 @@
   "private": true,
   "description": "Free rig locator and LSD / NTS converter for Alberta and BC, built on public regulator data.",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "data": "node scripts/build-data.mjs",
     "grid": "node scripts/build-grid.mjs",
-    "test": "node test/geo.test.mjs && node test/features.test.mjs",
+    "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs",
     "start": "node scripts/serve.mjs",
     "publish:pages": "node scripts/publish-pages.mjs"
   }

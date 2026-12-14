@@ -78,7 +78,8 @@ check('google url: destination + 3 waypoints', url.includes('destination=55.7600
 const many = cleanSite({ lat: 55, lon: -120, route: { steps: Array.from({ length: 20 }, (_, i) => ({ text: 's' + i, lat: 55 + i / 100, lon: -120 })) } });
 const wps = routeWaypoints(many);
 check('waypoints thinned to 9, keeps last', wps.length === 9 && wps[8].text === 's19' && wps[0].text === 's0');
-check('directions text', directionsText(site).includes('3. left 7 km to this cool road (at km 65)')
+check('directions text', directionsText(site).includes('3. left 7 km (at km 65)')
+  && directionsText(site).includes('4. to this cool road down that road 5 km (at km 72)')
   && directionsText(site).includes('Arrive at about km 77') && directionsText(site).includes('Gate code 1234'));
 
 const back = decodeShare(encodeShare({ ...site, notes: 'Bärenlager — “quotes” 🚚' }));

@@ -4,8 +4,9 @@ import {
 import { indexRig, matchRigs, queryTokens } from './search.js';
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
-  parseDirections, distanceIn, odometer, gmapsRouteUrl, directionsText, MAX_WAYPOINTS,
+  parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
 } from './sites.js';
+import { buildGraph, followDirections, fetchRoads, geocode } from './follow.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -499,10 +500,22 @@ function renderSite(s, v) {
   const routeView = steps.length ? `<ol class="route">
       ${s.route.start ? `<li class="ends"><span class="km">${odo(0)}</span><span class="txt">Start: ${esc(s.route.start)}</span></li>` : ''}
       ${steps.map((st, i) => `<li><span class="km">${odo(starts[i])}</span><span class="txt"><b>${i + 1}.</b> ${esc(st.text)}
-        ${st.km ? `<em>${Math.round(st.km * 10) / 10} km</em>` : ''}</span>${st.lat != null ? '<span class="pinned" title="Point set on map">●</span>' : ''}</li>`).join('')}
+        ${st.km ? `<em${st.kmAuto ? ' title="Measured on the road map"' : ''}>${st.kmAuto ? '≈' : ''}${Math.round(st.km * 10) / 10} km</em>` : ''}</span>${st.lat != null ? `<span class="pinned" title="${st.auto ? 'Placed by the app from your directions' : 'Point set on map'}">${st.auto ? '◉' : '●'}</span>` : ''}</li>`).join('')}
       <li class="ends"><span class="km">${odo(total)}</span><span class="txt">Arrive: ${esc(s.name)}</span></li></ol>`
     : `<p class="hint">No route yet. Add the turns your crew has to take (compliance routes, road bans, the gate to use).
       Set a map point on each turn and Google Maps will be sent through them.</p>`;
+  const autoBtn = steps.length && !shared ? `<button class="btn" data-auto>🧭 Place pins for me</button>` : '';
+  const legs = pts ? routeLegs(s) : [];
+  const a = v.auto;
+  const review = a && !shared ? `<div class="review ${a.ok ? 'good' : 'warn'}">
+      <b>${a.ok ? `Placed ${a.placed} pin${a.placed === 1 ? '' : 's'} by following your steps on the road map.` : 'Your steps don’t fit the road map yet, so no pins were changed.'}</b>
+      ${a.ok ? '<p>Check each numbered pin on satellite before anyone drives it. Wrong one? Tap Edit, then “Set point” on that step.</p>' : ''}
+      ${a.notes.length || a.alternatives ? `<ul>${a.notes.map((n) => `<li>${esc(n)}</li>`).join('')}
+        ${a.alternatives ? `<li>Another way of reading these steps also reaches the site. Adding distances to steps without one makes it certain.</li>` : ''}</ul>` : ''}
+      <div class="actions">
+        ${!a.ok && a.pending?.pins.some(Boolean) ? '<button class="btn small" data-auto-use>Use these pins anyway</button>' : ''}
+        <button class="btn small" data-sat>Satellite view</button>
+        <button class="btn small" data-auto-hide>Hide</button></div></div>` : '';
 
   const routeEdit = `<label class="field">Start from<input data-f="start" value="${esc(s.route.start)}" maxlength="200"
       placeholder="e.g. Dawson Creek, Hwy 97 &amp; Hwy 2"></label>
@@ -512,7 +525,7 @@ function renderSite(s, v) {
         <input data-step-text="${i}" value="${esc(st.text)}" maxlength="300" placeholder="e.g. Right on RR 64" aria-label="Step ${i + 1}">
         <div class="steptools">
           <label class="kmfield"><input data-step-km="${i}" type="number" inputmode="decimal" min="0" step="0.1" value="${st.km ?? ''}" placeholder="0" aria-label="Step ${i + 1} distance in km"> km</label>
-          <button type="button" class="tool ${st.lat != null ? 'on' : ''}" data-pick="${i}">${st.lat != null ? '● Point set' : '📍 Set point'}</button>
+          <button type="button" class="tool ${st.lat != null ? 'on' : ''}" data-pick="${i}">${st.lat != null ? (st.auto ? '◉ Auto pin' : '● Point set') : '📍 Set point'}</button>
           <button type="button" class="tool" data-up="${i}" aria-label="Move step ${i + 1} up" ${i ? '' : 'disabled'}>↑</button>
           <button type="button" class="tool" data-down="${i}" aria-label="Move step ${i + 1} down" ${i < steps.length - 1 ? '' : 'disabled'}>↓</button>
           <button type="button" class="tool" data-del="${i}" aria-label="Remove step ${i + 1}">✕</button>
@@ -522,8 +535,10 @@ function renderSite(s, v) {
     <label class="field">Type or paste directions
       <textarea data-paste rows="4" placeholder="From Dawson Creek go 5 km then right 60 km then left 7 km to the cool road&#10;Down that road 5 km&#10;Right into site"></textarea></label>
     <button class="btn" data-paste-add>Add these as steps</button>
-    <p class="hint">One step per line, or join them with “then”. Distances like “60 km” or “800 m” are picked up automatically and
-      added up as an odometer (“at km 65, turn left”). Set a point on the map for each turn: Google Maps takes up to ${MAX_WAYPOINTS}.</p>`;
+    <p class="hint">Write them the way you'd tell a driver: “hwy 49 to BA road 24.5 km, turn right past the plant, right 0.2 km, left into lease”.
+      Each turn becomes a step, and distances are added up as an odometer (“at km 65, turn left”).
+      Then tap 🧭 <b>Place pins for me</b>: the app drives your steps on the OpenStreetMap road map and drops a pin past each turn.
+      Or set each point yourself.</p>`;
 
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ ${shared ? 'Rigs' : 'My sites'}</button>
@@ -532,22 +547,26 @@ function renderSite(s, v) {
     <input class="title-input" data-f="name" value="${esc(s.name)}" maxlength="120" aria-label="Site name" ${ro}>
     <div class="loc">${esc(s.loc || '')}<small>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, s)} of you` : ''}</small></div>
     <div class="actions">
-      ${pts ? `<a class="btn primary" href="${gmapsRouteUrl(s)}" target="_blank" rel="noopener">Navigate via my route (${Math.min(pts, MAX_WAYPOINTS)} turn${pts === 1 ? '' : 's'})</a>
-        <a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
+      ${pts ? (legs.length === 1
+      ? `<a class="btn primary" href="${legs[0].url}" target="_blank" rel="noopener">Navigate via my route (${pts} turn${pts === 1 ? '' : 's'})</a>`
+      : legs.map((l, i) => `<a class="btn ${i ? '' : 'primary'}" href="${l.url}" target="_blank" rel="noopener">Leg ${i + 1} of ${legs.length}: pins ${l.from}–${l.to}${i === legs.length - 1 ? ' → site' : ''}</a>`).join(''))
+        + `<a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
     : `<a class="btn primary" href="${gmapsNav(s)}" target="_blank" rel="noopener">Navigate in Google Maps</a>`}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
       <button class="btn" data-share-site>Share site</button>
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
-    ${pts > MAX_WAYPOINTS ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} turn points, so ${pts - MAX_WAYPOINTS} of yours are skipped evenly. Follow the written steps too.</div>` : ''}
+    ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
     ${pts ? '<div class="note">If Google Maps opens in a browser instead of the app, it only follows the first 3 points.</div>' : ''}
     <h3>Notes</h3>
     <textarea class="notes" data-f="notes" rows="4" maxlength="5000" ${ro}
       placeholder="Gate code, site contact, check-in procedure, hazards, radio channel…">${esc(s.notes)}</textarea>
     <h3 class="routehead">Route${steps.length ? ` · ${odo(total)}` : ''}
       ${shared ? '' : `<button class="link" data-edit>${edit ? 'Done' : steps.length ? 'Edit' : 'Add a route'}</button>`}</h3>
+    ${review}
     ${edit ? routeEdit : routeView}
+    ${autoBtn ? `<div class="actions">${autoBtn}</div>` : ''}
     ${shared ? '' : '<div class="actions"><button class="btn danger" data-delete>Delete site</button></div>'}
   </div>`;
 
@@ -564,8 +583,8 @@ function renderSite(s, v) {
     go({ type: 'site', id: copy.id }, { push: false });
   });
 
-  drawSiteRoute(s);
-  if (!v.fitted) { v.fitted = true; fitSite(s); }
+  drawSiteRoute(s, v);
+  if (!v.fitted) { v.fitted = true; fitSite(s, v); }
   if (shared) return;
 
   // ---- editing (saved sites only). Inputs save as you type; no re-render, so focus stays put.
@@ -594,6 +613,7 @@ function renderSite(s, v) {
   on('[data-step-km]', 'input', (el) => {
     const k = parseFloat(el.value);
     s.route.steps[+el.dataset.stepKm].km = Number.isFinite(k) && k >= 0 ? k : null;
+    s.route.steps[+el.dataset.stepKm].kmAuto = false;
     refreshOdo(); saveSoon();
   });
   const redraw = () => { touch(s); render(); };
@@ -623,11 +643,86 @@ function renderSite(s, v) {
   on('[data-up]', 'click', (b) => { const i = +b.dataset.up; [s.route.steps[i - 1], s.route.steps[i]] = [s.route.steps[i], s.route.steps[i - 1]]; redraw(); });
   on('[data-down]', 'click', (b) => { const i = +b.dataset.down; [s.route.steps[i + 1], s.route.steps[i]] = [s.route.steps[i], s.route.steps[i + 1]]; redraw(); });
   on('[data-pick]', 'click', (b) => startPick(s, +b.dataset.pick));
+  on('[data-auto]', 'click', (b) => autoPins(s, v, b));
+  on('[data-auto-hide]', 'click', () => { v.auto = null; render(); });
+  on('[data-sat]', 'click', () => document.querySelector('[data-base="sat"]')?.click());
+  on('[data-auto-use]', 'click', () => {
+    applyPins(s, v.auto.pending);
+    v.auto = { ...v.auto, ok: true, placed: v.auto.pending.pins.filter(Boolean).length, pending: null };
+    touch(s); render();
+  });
 }
 
-function drawSiteRoute(s) {
+// ---- 🧭 Place pins for me: follow the typed steps on OpenStreetMap roads (follow.js)
+let autoBusy = false, tick = null;
+function applyPins(s, { pins, endKm }) {
+  s.route.steps.forEach((st, i) => {
+    const p = pins[i];
+    if (p) { st.lat = p.lat; st.lon = p.lon; st.auto = true; } else if (st.auto) { st.lat = st.lon = null; st.auto = false; }
+    // Steps typed without a distance ("hwy 49 to BA road") get the distance measured on the map.
+    const nextKm = pins.slice(i + 1).find(Boolean)?.km ?? endKm;
+    if (p && (st.km == null || st.kmAuto) && nextKm > p.km && pins[i + 1] !== undefined) { st.km = Math.round((nextKm - p.km) * 10) / 10; st.kmAuto = true; }
+  });
+}
+async function autoPins(s, v, btn) {
+  if (autoBusy) return;
+  const steps = s.route.steps;
+  if (!steps.length) return;
+  const say = (t) => { btn.textContent = t; };
+  autoBusy = true; btn.disabled = true;
+  try {
+    // Where the route starts: the "Start from" box, "From Dawson Creek ..." in step 1, or step 1's own pin.
+    const startText = (s.route.start.trim() || stepIntent(steps[0].text).start || '').slice(0, 120);
+    let start = null;
+    if (steps[0].lat != null && !steps[0].auto) start = [steps[0].lat, steps[0].lon];
+    else if (startText) { say('Finding the start…'); start = await geocode(startText, [s.lat, s.lon]); }
+    if (!start && steps[0].lat != null) start = [steps[0].lat, steps[0].lon];
+    if (!start) {
+      toast(startText ? `Couldn't find “${startText}” on the map. Set a point on step 1 where the route starts.`
+        : 'Where does the route start? Type a town in “Start from”, or set a point on step 1.', 5000);
+      return;
+    }
+    if (!s.route.start.trim() && startText) s.route.start = startText;
+    if (distKm({ lat: start[0], lon: start[1] }, s) > 250) {
+      toast('The start is over 250 km from the site. Start the route from the last town before the site.', 5000);
+      return;
+    }
+    // Distances the app measured last time are not the crew's: follow only what was typed.
+    const typed = steps.map((st) => (st.kmAuto ? { ...st, km: null } : st));
+    const t0 = Date.now();
+    say('Loading roads…');
+    tick = setInterval(() => {
+      const sec = Math.round((Date.now() - t0) / 1000);
+      say(`Loading roads… ${sec} s`);
+      if (sec === 15) toast('The free road map server is busy. Still trying (it can take a minute)…', 5000);
+    }, 1000);
+    const { osm } = await fetchRoads(start, [s.lat, s.lon], odometer(typed).total);
+    clearInterval(tick);
+    say('Following your steps…');
+    await new Promise((r) => setTimeout(r, 30));   // let the label paint before the search runs
+    const r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
+    v.auto = { ok: r.ok, notes: r.notes, line: r.line, alternatives: r.alternatives, placed: r.pins.filter(Boolean).length, pending: r.ok ? null : r };
+    if (r.ok) { applyPins(s, r); touch(s); }
+    v.fitted = false;
+    render();
+  } catch (err) {
+    toast(`Couldn't load the road map (${err.message}). Check your signal and try again.`, 5000);
+  } finally {
+    clearInterval(tick);
+    autoBusy = false;
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = '🧭 Place pins for me'; }
+  }
+}
+
+function drawSiteRoute(s, v = {}) {
   const pts = s.route.steps.map((st, i) => ({ ...st, n: i + 1 })).filter((st) => st.lat != null);
-  if (pts.length) {
+  // The roads the app followed (only after 🧭, not saved): solid, so it reads as "the route".
+  if (v.auto?.line?.length) {
+    L.polyline(v.auto.line, { color: v.auto.ok ? '#ff7a1a' : '#e5484d', weight: 5, opacity: 0.85, interactive: false }).addTo(focusLayer);
+    if (!v.auto.ok) {
+      (v.auto.pending?.pins || []).forEach((p, i) => p && L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'step-pin pending', html: String(i + 1), iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false, keyboard: false }).addTo(focusLayer));
+    }
+  } else if (pts.length) {
     L.polyline([...pts.map((p) => [p.lat, p.lon]), [s.lat, s.lon]], { color: '#ff7a1a', weight: 4, opacity: 0.9, dashArray: '8 8', interactive: false })
       .addTo(focusLayer);
   }
@@ -637,8 +732,9 @@ function drawSiteRoute(s) {
   }
   L.circleMarker([s.lat, s.lon], { radius: 18, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
 }
-function fitSite(s) {
+function fitSite(s, v = {}) {
   const pts = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
+  if (v.auto?.line?.length) pts.push(...v.auto.line.filter((_, i) => i % 10 === 0));
   if (!pts.length) return flyTo(s, 14);
   fitPoints([...pts, [s.lat, s.lon]], 15);
 }
@@ -688,7 +784,7 @@ map.on('click', (e) => {
   const { lat, lng } = e.latlng;
   if (state.pick) {
     const s = siteById(state.pick.id), st = s?.route.steps[state.pick.i];
-    if (st) { st.lat = lat; st.lon = lng; touch(s); toast(`Step ${state.pick.i + 1} point set`); }
+    if (st) { st.lat = lat; st.lon = lng; st.auto = false; touch(s); toast(`Step ${state.pick.i + 1} point set`); }
     endPick();
     return render();
   }

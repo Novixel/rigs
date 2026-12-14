@@ -19,6 +19,14 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 - **Required routes**: each site can hold step-by-step directions ("right 60 km, then left 7 km to the cool road"), pasted or
   typed. Distances add up as an odometer. Tap the map to set a point on each turn, and **Navigate via my route** sends them to
   Google Maps as waypoints (Google takes up to 9, or 3 when it opens in a phone browser instead of the app).
+- **Place pins for me** (🧭): reads directions written the way crews text them ("hwy 49 to BA road travel for 24.5km to
+  Cabin rd. Turn right go past the plant…") and drives them along OpenStreetMap roads: stay on the road, count the km, take a
+  turn on the stated side near that reading. Local nicknames (BA road, Cabin rd) don't need to be on any map; real names
+  (Hwy 49, RR 115) add confidence. Every plausible reading is kept and the one that ends at the saved site wins. Pins go just
+  past each turn so Google has to take that road; blank distances are filled in from the map (shown as ≈). It says when a
+  turn can't be found (lease roads are often unmapped) or when the typed km disagree with the map. Roads come from the free
+  Overpass API (can take up to a minute when busy) and are cached on the phone, so a re-run is instant.
+- **Long routes**: more than 9 pins are split into Google Maps legs ("Leg 1 of 3"), each ending on a pin.
 - **Refresh data**: fetches the newest published `rigs.json` and app version. Browsers can't fetch the regulators' files directly
   (no CORS), so new data appears after the next publish.
 
@@ -29,7 +37,8 @@ public/            static site (no framework, no build step)
   index.html  app.js  style.css  sw.js
   geo.js           DLS + NTS engine (shared with the Node scripts)
   search.js        rig search: aliases, typo tolerance, ranking
-  sites.js         My sites: storage, share links, route parsing, Google waypoints
+  sites.js         My sites: storage, share links, directions parsing, Google waypoints and legs
+  follow.js        directions -> pins: road graph from OpenStreetMap, beam search over the steps
   data/rigs.json           built by scripts/build-data.mjs
   data/dls-townships.json  built by scripts/build-grid.mjs
 scripts/
@@ -37,6 +46,7 @@ scripts/
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
 test/geo.test.mjs       checks the converters against official government coordinates
 test/features.test.mjs  search ranking, directions parsing, share links, site storage
+test/follow.test.mjs    auto-pins on real roads (fixture: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6)
 ```
 
 Data sources, formats and accuracy numbers are in [docs/RESEARCH.md](docs/RESEARCH.md).

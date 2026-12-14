@@ -160,6 +160,12 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .site-pin { display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); border: 2px solid #0f1115;
   border-radius: 50%; font-size: 16px; line-height: 1; box-shadow: 0 2px 8px #0008; }
 .site-label { border-color: var(--accent); }
+.review { border: 1px solid var(--line, #2a2f3a); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 14px; }
+.review.warn { border-left-color: #e5484d; }
+.review p { margin: 6px 0; color: var(--muted); font-size: 13px; }
+.review ul { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+.review li { margin: 3px 0; }
+.step-pin.pending { color: #e5484d; border-color: #e5484d; border-style: dashed; }
 .step-pin { display: grid; place-items: center; background: #0f1115; color: var(--accent); border: 2px solid var(--accent);
   border-radius: 50%; font: 700 13px system-ui, sans-serif; }
 .pickbar { position: fixed; z-index: 2001; left: 50%; bottom: calc(140px + var(--safe-b)); transform: translateX(-50%);
