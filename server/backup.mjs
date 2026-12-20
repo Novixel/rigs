@@ -12,13 +12,20 @@ import { db, closeDb, migrate } from './db.mjs';
 // table -> its unique key (for "skip rows that are already there")
 export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], kv: ['key'] };
 
+/** The backup as an object: { app, version, at, tables: { name: rows } }. */
+export async function makeBackup(p) {
+  const out = { app: 'gotorig', version: 1, at: new Date().toISOString(), tables: {} };
+  for (const t of Object.keys(TABLES)) out.tables[t] = (await p.query(`select * from ${t}`)).rows;
+  return out;
+}
+export const backupSummary = (b) => Object.entries(b.tables).map(([t, r]) => `${r.length} ${t}`).join(', ');
+
 async function main([cmd = 'save', file] = []) {
   if (!db()) throw new Error('DATABASE_URL is not set.');
   await migrate();
   const p = db();
   if (cmd === 'save') {
-    const out = { app: 'gotorig', version: 1, at: new Date().toISOString(), tables: {} };
-    for (const t of Object.keys(TABLES)) out.tables[t] = (await p.query(`select * from ${t}`)).rows;
+    const out = await makeBackup(p);
     const name = file || `gotorig-backup-${out.at.slice(0, 10)}.json`;
     writeFileSync(name, JSON.stringify(out));
     console.log(`Saved ${Object.entries(out.tables).map(([t, r]) => `${r.length} ${t}`).join(', ')} to ${name}`);

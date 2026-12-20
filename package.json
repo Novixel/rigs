@@ -16,7 +16,8 @@
     "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs && node test/server.test.mjs && node test/extras.test.mjs",
     "publish:pages": "node scripts/publish-pages.mjs",
     "review": "node server/review.mjs",
-    "backup": "node server/backup.mjs"
+    "backup": "node server/backup.mjs",
+    "ops": "node server/ops.mjs"
   },
   "dependencies": {
     "pg": "^8.23.1"

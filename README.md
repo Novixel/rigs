@@ -110,23 +110,29 @@ Live at **https://gotorig.ca** (also https://gotorig.up.railway.app). Railway pr
 - **web**: runs `npm start` (`server/index.mjs`), with deploy check `/api/ready`. The build runs `npm test`, so a
   failing test stops the deploy and the old version keeps running.
 - **ingest**: runs `npm run ingest` on cron `15 1,8,13,17 * * *` (UTC). It loads AER ST49 + ST1 and BCER into Postgres.
-- **Postgres**. Railway's scheduled backups need the Pro plan. Rig positions rebuild themselves at the next update, so
-  `npm run backup` saves only what can't be rebuilt (nicknames, corrections, approved rig spots, the licence memory) to a JSON
-  file. `npm run backup -- restore <file>` puts it back.
+- **Postgres**: private, with no public address; only services in the project can reach it.
+- **ops**: runs `npm run ops` (`server/ops.mjs`) on cron `30 10 * * *` (UTC, daily). It's the housekeeping job, and it
+  runs inside the project so it reaches the database over the private network. Each run:
+  1. Carries out the review decisions in its `OPS_REVIEW` variable, e.g. `reject 3, approve 5`. A correction already
+     decided is left alone, so a repeat run changes nothing.
+  2. Lists the corrections still waiting, in the ops service's logs.
+  3. Saves a backup of what can't be rebuilt (nicknames, corrections, approved rig spots, the licence memory) to the
+     **backups** bucket as `backups/gotorig-YYYY-MM-DD.json`. Rig positions rebuild themselves at the next update, and
+     Railway's own volume backups need the Pro plan.
 - `/api/health` answers 503 when the last two updates failed, or nothing good has come in for 18 hours. Point any uptime
-  monitor at it. A failed **ingest** run also shows as a failed deployment in Railway, which emails the account owner.
+  monitor at it. A failed **ingest** or **ops** run also shows as a failed deployment in Railway, which emails the account
+  owner.
 
 Deploys come from GitHub: push to the branch Railway follows and it builds.
 
-To review crew corrections from your computer, use the Postgres public URL (Railway → Postgres → Variables →
-`DATABASE_PUBLIC_URL`):
+**Reviewing crew corrections:**
+1. Railway → ops → Logs shows what's waiting, with numbers.
+2. Set ops' `OPS_REVIEW` variable to your decisions, e.g. `approve 4, reject 5`.
+3. ops → Run now, then read the result in its logs.
+4. Clear `OPS_REVIEW` afterwards.
 
-```sh
-DATABASE_URL=… npm run review                 # what's waiting
-DATABASE_URL=… npm run review -- approve 12   # use it
-DATABASE_URL=… npm run review -- reject 12
-DATABASE_URL=… npm run backup                 # gotorig-backup-YYYY-MM-DD.json
-```
+A backup file can be put back with `npm run backup -- restore <file>`, run from inside the project (download it from the
+bucket first).
 
 ### The ad slot (off)
 

@@ -119,6 +119,42 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
     && currentAd({ ADS_ENABLED: '1', AD_JSON: '{nope' })?.label === 'GoToRig');
 }
 
+// ------------------------------------------------------------------ ops job: review decisions, backups to the bucket
+{
+  const { signV4, putObject, bucketFromEnv } = await import('../server/s3.mjs');
+  // AWS's worked example (S3 docs, "GET Object" with SigV4 header auth).
+  const auth = signV4({ method: 'GET', path: '/test.txt', amzDate: '20130524T000000Z', region: 'us-east-1',
+    accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+    payloadHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    headers: { host: 'examplebucket.s3.amazonaws.com', range: 'bytes=0-9', 'x-amz-content-sha256': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'x-amz-date': '20130524T000000Z' } });
+  check('s3: signature matches the AWS documentation example', auth.endsWith('Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41')
+    && auth.includes('SignedHeaders=host;range;x-amz-content-sha256;x-amz-date'), auth);
+  let sent;
+  const b = bucketFromEnv({ S3_ENDPOINT: 'https://t3.storageapi.dev', S3_BUCKET: 'backups-x', S3_ACCESS_KEY_ID: 'k', S3_SECRET_ACCESS_KEY: 's' });
+  await putObject(b, 'backups/gotorig-2026-12-20.json', '{}', 'application/json', { fetchFn: async (u, o) => { sent = { u, o }; return { ok: true }; }, now: new Date('2026-12-20T18:00:00Z') });
+  check('s3: PUT to the bucket host, signed for region auto', sent.u === 'https://backups-x.t3.storageapi.dev/backups/gotorig-2026-12-20.json'
+    && sent.o.method === 'PUT' && /20261220\/auto\/s3\/aws4_request/.test(sent.o.headers.authorization) && sent.o.headers['x-amz-date'] === '20261220T180000Z');
+  check('s3: no bucket variables = no bucket', bucketFromEnv({}) === null);
+
+  const { parseActions, decide } = await import('../server/review.mjs');
+  check('ops: review actions are read from one line', JSON.stringify(parseActions('reject 1, approve #5; Reject 7')) === JSON.stringify([{ action: 'reject', id: 1 }, { action: 'approve', id: 5 }, { action: 'reject', id: 7 }])
+    && parseActions('').length === 0 && (() => { try { parseActions('delete 3'); return false; } catch { return true; } })());
+  // a stand-in database
+  const rows = { 1: { id: 1, kind: 'rig-location', rig_id: 'ENSIGN-879', lat: 54.8, lon: -118.9, status: 'pending', note: '', created_at: new Date() } };
+  const log = [];
+  const p = { query: async (sql, args = []) => {
+    log.push(sql.trim().split(/\s+/)[0]);
+    if (/^select \* from suggestions where id/.test(sql)) return { rows: rows[args[0]] ? [rows[args[0]]] : [] };
+    if (/^update suggestions/.test(sql)) { if (rows[args[0]].status === 'pending') rows[args[0]].status = args[1]; return { rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  } };
+  const r1 = await decide(p, 1, 'reject');
+  const r2 = await decide(p, 1, 'approve');
+  check('ops: reject marks it rejected and changes nothing else', r1.done && rows[1].status === 'rejected' && !log.includes('insert'));
+  check('ops: a decided correction is left alone on a repeat run', !r2.done && /already rejected/.test(r2.message) && rows[1].status === 'rejected');
+  check('ops: unknown id says so', /No correction #9/.test((await decide(p, 9, 'reject')).message));
+}
+
 // ------------------------------------------------------------------ moving from novixel.ca
 {
   const { encodeMove, decodeMove, mergeSites } = await import('../public/sites.js');
