@@ -123,7 +123,9 @@ Live at **https://gotorig.ca** (also https://gotorig.up.railway.app). Railway pr
   monitor at it. A failed **ingest** or **ops** run also shows as a failed deployment in Railway, which emails the account
   owner.
 
-Deploys come from GitHub: push to the branch Railway follows and it builds.
+Deploys come from GitHub: web, ingest and ops all follow `main`. Push to main and Railway builds (tests first). If a push
+doesn't start a build, check that the Railway GitHub app can see `Novixel/rigs`. Until then, reconnecting a service's
+source in Railway builds the latest `main`.
 
 **Reviewing crew corrections:**
 1. Railway → ops → Logs shows what's waiting, with numbers.
