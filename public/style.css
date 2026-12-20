@@ -274,3 +274,11 @@ body.kb-open.has-bar #map { top: 0; }
 .prolist { margin: 4px 0 12px; padding-left: 20px; line-height: 1.45; }
 .prolist li { margin: 4px 0; }
 .dealspot .ad-label { color: #ffb37a; }
+
+/* opening text (also what search engines read before the app draws the list) */
+.panel h1 { margin: 4px 0 8px; font-size: 22px; line-height: 1.2; }
+.intro p { color: var(--muted); line-height: 1.45; margin: 0 0 10px; }
+.intro .lead { color: var(--text); }
+.intro a { color: var(--accent); }
+
+.btn .ico { vertical-align: -3px; margin-right: 2px; }

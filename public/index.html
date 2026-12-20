@@ -3,16 +3,46 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>GoToRig</title>
-  <meta name="description" content="GoToRig: free rig locator and LSD / NTS converter for Alberta and BC.">
+  <base href="/">
+  <!--seo-->
+  <title>GoToRig: find drilling rigs in Alberta and BC</title>
+  <meta name="description" content="Free rig locator for Alberta and BC. Find any drilling rig by name or number, see where it is from regulator reports, look up LSD and NTS locations, and get directions to the lease. No account, no tracking.">
+  <link rel="canonical" href="https://gotorig.ca/">
+  <meta property="og:site_name" content="GoToRig">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://gotorig.ca/">
+  <meta property="og:title" content="GoToRig: find drilling rigs in Alberta and BC">
+  <meta property="og:description" content="Free rig locator for Alberta and BC. Find any drilling rig by name or number, see where it is from regulator reports, look up LSD and NTS locations, and get directions to the lease. No account, no tracking.">
+  <meta property="og:image" content="https://gotorig.ca/icons/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="GoToRig: find drilling rigs in Alberta and BC">
+  <meta property="og:locale" content="en_CA">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="GoToRig: find drilling rigs in Alberta and BC">
+  <meta name="twitter:description" content="Free rig locator for Alberta and BC. Find any drilling rig by name or number, see where it is from regulator reports, look up LSD and NTS locations, and get directions to the lease. No account, no tracking.">
+  <meta name="twitter:image" content="https://gotorig.ca/icons/social.png">
+  <!--/seo-->
+  <!--ld--><script type="application/ld+json">{"@context":"https://schema.org","@graph":[
+    {"@type":"WebSite","@id":"https://gotorig.ca/#site","name":"GoToRig","url":"https://gotorig.ca/","inLanguage":"en-CA"},
+    {"@type":"WebApplication","name":"GoToRig","url":"https://gotorig.ca/","applicationCategory":"TravelApplication","operatingSystem":"Any (web browser)",
+     "description":"Free rig locator for Alberta and BC: find drilling rigs from regulator reports, convert LSD and NTS locations, save sites and routes, and navigate to the lease.",
+     "offers":{"@type":"Offer","price":"0","priceCurrency":"CAD"},"isAccessibleForFree":true,
+     "areaServed":[{"@type":"AdministrativeArea","name":"Alberta"},{"@type":"AdministrativeArea","name":"British Columbia"}],
+     "image":"https://gotorig.ca/icons/social.png","isPartOf":{"@id":"https://gotorig.ca/#site"}}]}</script><!--/ld-->
   <meta name="theme-color" content="#0f1115">
   <meta name="apple-mobile-web-app-title" content="GoToRig">
   <meta name="application-name" content="GoToRig">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="preload" href="data/rigs.json" as="fetch" crossorigin>
+  <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin>
+  <link rel="preload" href="api/rigs" as="fetch" crossorigin>
   <link rel="preload" href="data/dls-townships.json" as="fetch" crossorigin>
+  <link rel="modulepreload" href="app.js">
+  <link rel="modulepreload" href="geo.js"><link rel="modulepreload" href="search.js"><link rel="modulepreload" href="sites.js">
+  <link rel="modulepreload" href="follow.js"><link rel="modulepreload" href="abroads.js"><link rel="modulepreload" href="fresh.js">
+  <link rel="modulepreload" href="aliases.js"><link rel="modulepreload" href="alerts.js"><link rel="modulepreload" href="offline.js"><link rel="modulepreload" href="deals.js">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
   <link rel="stylesheet" href="style.css">
@@ -40,7 +70,13 @@
 
   <section id="sheet" class="sheet" aria-live="polite">
     <button id="handle" class="handle" type="button" aria-label="Expand or collapse panel"><span></span></button>
-    <div id="panel" class="panel"></div>
+    <div id="panel" class="panel"><!--intro--><div class="card intro">
+        <h1>Find drilling rigs in Alberta and BC</h1>
+        <p class="lead">GoToRig is a free rig locator for rig crews, hotshots and service hands. Search any rig by name, number or company,
+          see where it is from the Alberta Energy Regulator and BC Energy Regulator reports, and get directions to the lease.</p>
+        <p>Look up LSD (DLS) and NTS locations, save your sites and the turns to get there, and keep it all on your phone for when there's no signal.
+          No account, no tracking.</p>
+      </div><!--/intro--></div>
   </section>
 
   <div id="pickbar" class="pickbar" role="status" hidden><span></span><button type="button">Cancel</button></div>

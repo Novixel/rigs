@@ -136,6 +136,43 @@ source in Railway builds the latest `main`.
 A backup file can be put back with `npm run backup -- restore <file>`, run from inside the project (download it from the
 bucket first).
 
+### Security and search engines
+
+`server/web.mjs` sets the headers every response carries:
+- A Content-Security-Policy that lists the only outside addresses the app uses: map tiles, road data and Turnstile.
+  It also blocks any script a proxy might add, such as an analytics beacon.
+- HSTS, `X-Frame-Options: DENY`, nosniff, and a Permissions-Policy that allows location only for GoToRig itself.
+
+The per-address limits (corrections, sign-ups, Pro keys) believe `CF-Connecting-IP` only when the request really came
+through Cloudflare's servers, so nobody can dodge them by sending that header straight to Railway. The sign-up form
+gives the same answer whether or not an address is already on the list. `/api/health` shows no error text; the
+details stay in the ingest logs.
+
+For search engines:
+- `/robots.txt` and `/sitemap.xml` (the home page plus a page per rig, rebuilt from the current list).
+- A title, description, canonical address and social preview (`public/icons/social.png`, 1200×630) on every page,
+  and schema.org `WebApplication` data on the home page.
+- Every rig has its own address, `gotorig.ca/r/<id>`, e.g. https://gotorig.ca/r/ENSIGN-879. It's the app itself,
+  opened on that rig, with the rig's name, operator, location and last report in the title and opening text, so
+  "Ensign 879 location" can find it. A rig that has left the list answers 404 (noindex) and opens the list.
+- `gotorig.up.railway.app` sends people to `gotorig.ca` (the API still answers there), so search engines see one site.
+- Shared site cards (`/s/`) are marked noindex.
+
+**Settings that only the Cloudflare dashboard can change** (gotorig.ca's DNS is on Cloudflare, proxied):
+1. **Turn off Web Analytics / Real User Monitoring for gotorig.ca.** Cloudflare adds a `cloudflareinsights.com`
+   beacon to the page that reports page loads to Cloudflare. GoToRig's CSP blocks it, but it should be off at the
+   source: Analytics & Logs → Web Analytics → gotorig.ca → disable (or Speed → Settings → RUM off).
+2. **Caching → Browser Cache TTL → "Respect Existing Headers".** Cloudflare currently sends `max-age=14400` (4 h) for
+   .js and .css, overriding GoToRig's `no-cache`, so a phone can mix old and new files for a few hours after a deploy.
+3. **Add a `www` DNS record** (CNAME `www` → the target Railway shows for www.gotorig.ca). www.gotorig.ca doesn't
+   resolve today.
+4. Optional: Network Error Logging (the `NEL`/`Report-To` headers) is Cloudflare's own and can be left on or turned off.
+5. Optional: Cloudflare's managed robots.txt adds its "content signals" text above GoToRig's robots.txt. That's fine
+   either way.
+
+Then add the site to Google Search Console (a DNS TXT record proves ownership, so no tag on the page) and submit
+`https://gotorig.ca/sitemap.xml`.
+
 ### The launch supporter bar (on)
 
 For the launch there's a slim bar across the very top: "GoToRig is free. Be one of the first to hear when it launches",

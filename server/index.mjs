@@ -16,9 +16,10 @@ import { readFile, stat } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
+import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPage, SITE } from './web.mjs';
 import { supporterConfig, cleanEmail } from './supporter.mjs';
 import { proConfig, checkKey, currentDeals } from './money.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup } from './db.mjs';
@@ -31,10 +32,10 @@ const PORT = +process.env.PORT || 8080;
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.webmanifest': 'application/manifest+json; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8',
 };
-const SQUEEZE = /^(text\/|application\/(json|manifest)|image\/svg)/;
-const BASE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' };
+const SQUEEZE = /^(text\/|application\/(json|manifest|xml)|image\/svg)/;
+const BASE_HEADERS = SECURITY_HEADERS;   // nosniff, CSP, HSTS, no framing (server/web.mjs)
 
 let dbReady = false;
 
@@ -107,7 +108,7 @@ async function api(req, res, path) {
     const failing = runs.length >= 2 && !runs[0].ok && !runs[1].ok && runs[0].finished_at;
     const stale = dbReady && (!last || Date.now() - new Date(last.finished_at).getTime() > 18 * 3600e3) && process.uptime() > 900;
     const healthy = !dbReady || (!failing && !stale);
-    return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
+    return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count })) });   // error details stay in the ingest logs
   }
   if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals() });
   return json(req, res, 404, { error: 'not found' });
@@ -121,7 +122,7 @@ const SALT = Math.random().toString(36);
 const recent = new Map();   // hash -> [times]
 // count: false only asks whether the limit is reached, without counting this request.
 function limited(req, kind = 'fix', { max = 6, count = true } = {}) {
-  const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const ip = clientIp(req);   // CF-Connecting-IP only counts when the request really came through Cloudflare
   const k = kind + createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
   const now = Date.now(), list = (recent.get(k) || []).filter((t) => now - t < 864e5);
   if (recent.size > 5000) recent.clear();
@@ -171,8 +172,8 @@ async function signup(req, res) {
   if (!email) return json(req, res, 400, { error: 'That email address doesn’t look right.' });
   if (limited(req, 'signup')) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
   if (!(await turnstileOk(b.turnstile, req))) return json(req, res, 403, { error: 'Please complete the check and try again.' });
-  const added = await addSignup(email);
-  return json(req, res, added ? 201 : 200, { ok: true, already: !added });
+  await addSignup(email);
+  return json(req, res, 201, { ok: true });   // the same answer whether or not it was already on the list
 }
 
 // Pro keys are checked here and remembered on the phone; nothing about the key is stored.
@@ -195,7 +196,7 @@ function origin(req) {
   return `https://${/^[a-z0-9.:-]+$/i.test(host) ? host : 'gotorig.ca'}`;
 }
 function previewPage(req, res, { title, desc, hash }) {
-  const o = origin(req);
+  const o = origin(req), nonce = randomBytes(12).toString('base64');
   const target = `/${hash}`;
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -205,18 +206,30 @@ function previewPage(req, res, { title, desc, hash }) {
 <meta property="og:title" content="${attr(title)}"><meta property="og:description" content="${attr(desc)}">
 <meta property="og:image" content="${o}/icons/icon-512.png"><meta name="twitter:card" content="summary">
 <meta http-equiv="refresh" content="0;url=${attr(target)}">
-<script>location.replace(${JSON.stringify(target).replace(/</g, '\\u003c')} + (location.hash.startsWith('#share=') ? location.hash : ''))</script>
+<script nonce="${nonce}">location.replace(${JSON.stringify(target).replace(/</g, '\\u003c')} + (location.hash.startsWith('#share=') ? location.hash : ''))</script>
 </head><body style="background:#0f1115;color:#eef0f4;font:16px system-ui;padding:24px">
 <p><a style="color:#ff7a1a" href="${attr(target)}">Open ${attr(title)} in GoToRig</a></p></body></html>`;
-  send(req, res, 200, html, TYPES['.html'], { 'Cache-Control': 'public, max-age=300' });
+  send(req, res, 200, html, TYPES['.html'], { 'Cache-Control': 'public, max-age=300', 'X-Robots-Tag': 'noindex',
+    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
 }
-async function rigPreview(req, res, id) {
+// /r/<id> is the app itself, opened on that rig: a real page for search engines and link previews.
+let indexCache = { mtime: 0, html: '' };
+async function indexHtml() {
+  const file = join(ROOT, 'index.html'), st = await stat(file);
+  if (st.mtimeMs !== indexCache.mtime) indexCache = { mtime: st.mtimeMs, html: await readFile(file, 'utf8') };
+  return indexCache.html;
+}
+async function rigPage(req, res, id) {
   const data = JSON.parse(await rigsPayload());
   const r = data.rigs.find((x) => x.id === id);
-  if (!r) return previewPage(req, res, { title: 'Rig not found', desc: 'Find a rig in Alberta or BC on GoToRig.', hash: '' });
-  const op = String(r.operator || '').replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim();
-  const desc = [r.loc, `${r.activity}, ${r.fresh ? Math.round(r.fresh.ageDays) : '?'} d ago`, r.fresh?.probablyMoved ? 'probably moved since' : ''].filter(Boolean).join(' · ');
-  previewPage(req, res, { title: `${r.name}${op ? ' · ' + op : ''}`, desc, hash: `#rig=${encodeURIComponent(r.id)}` });
+  const url = `${SITE}/r/${encodeURIComponent(id)}`;
+  if (!r) {
+    const html = appPage(await indexHtml(), { head: seoHead({ title: 'Rig not on the current list | GoToRig', desc: 'This rig isn’t on the current Alberta and BC rig lists. Search all active rigs on GoToRig.', url, noindex: true }), intro: null });
+    return send(req, res, 404, html, TYPES['.html'], { 'Cache-Control': 'no-cache' });
+  }
+  const seo = rigSeo(r);
+  const html = appPage(await indexHtml(), { head: seoHead({ title: seo.title, desc: seo.desc, url }), intro: seo.intro });
+  send(req, res, 200, html, TYPES['.html'], { 'Cache-Control': 'no-cache' });
 }
 const server = createServer(async (req, res) => {
   try {
@@ -226,9 +239,15 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
     if (req.method === 'POST' && path === '/api/pro/check') return await proCheck(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
+    // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    if (host === 'gotorig.up.railway.app' && !path.startsWith('/api/')) { res.writeHead(301, { ...BASE_HEADERS, Location: SITE + req.url }); return res.end(); }
     if (path.startsWith('/api/')) return await api(req, res, path);
+    if (path === '/robots.txt') return send(req, res, 200, ROBOTS, TYPES['.txt'], { 'Cache-Control': 'public, max-age=3600' });
+    if (path === '/sitemap.xml') { const d = JSON.parse(await rigsPayload()); return send(req, res, 200, sitemapXml(d.rigs, d.generated), TYPES['.xml'], { 'Cache-Control': 'public, max-age=3600' }); }
+    if (path === '/favicon.ico') return await serveStatic(req, res, '/icons/icon-192.png');
     const rig = path.match(/^\/r\/([A-Za-z0-9._-]{1,40})\/?$/);
-    if (rig) return await rigPreview(req, res, rig[1]);
+    if (rig) return await rigPage(req, res, rig[1]);
     if (path === '/s' || path === '/s/') {
       const t = text(url.searchParams.get('t'), 80) || 'Shared site', l = text(url.searchParams.get('l'), 80);
       return previewPage(req, res, { title: t, desc: l ? `${l} · location, notes and route` : 'Location, notes and route', hash: '' });
