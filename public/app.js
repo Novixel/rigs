@@ -1333,7 +1333,8 @@ function footer({ card = false, ad = false, near = null } = {}) {
   const pro = proCfg() ? `<button class="link prolink" data-pro-open>${isPro() ? '✓ GoToRig Pro' : 'GoToRig Pro'}</button> · ` : '';
   return `${ad ? dealSlot(near) || adSlot() : ''}${card ? hostCard() : ''}<div class="foot">${pro}<b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
-    Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
+    Lease roads may not be in Google Maps. Always confirm with your site supervisor.
+    <span class="by">Made by <a href="https://novixel.ca/" rel="author">Novixel Labs</a> in Dawson Creek, BC.</span></div>`;
 }
 
 // ================================================================== map tap → what LSD is this? (or set a route point)

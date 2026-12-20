@@ -287,3 +287,4 @@ body.kb-open.has-bar #map { top: 0; }
 .privacy h3 { font-size: 15px; margin: 14px 0 4px; color: var(--text); }
 .privacy p { line-height: 1.45; margin: 4px 0; }
 .privacy p a { color: var(--accent); overflow-wrap: anywhere; }
+.foot .by { display: block; margin-top: 6px; }

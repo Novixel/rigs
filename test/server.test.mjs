@@ -71,6 +71,7 @@ try {
     && html.includes('twitter:card" content="summary_large_image"') && /"@type":"WebApplication"/.test(html) && /<h1>Find drilling rigs in Alberta and BC<\/h1>/.test(html));
   check('server: no Google tag or other analytics on the page (Cloudflare adds its own counter at the edge)', !/googletagmanager|gtag\(|google-analytics|cloudflareinsights/.test(html));
   check('server: the home page links the privacy section', html.includes('href="/#privacy"'));
+  check('server: Novixel Labs named as the publisher (links back to novixel.ca)', /"@type":"Organization","@id":"https:\/\/novixel\.ca\/#org","name":"Novixel Labs","url":"https:\/\/novixel\.ca\/"/.test(html));
   const robots = await (await fetch(`${base}/robots.txt`)).text();
   check('server: robots.txt allows the site, keeps out /api/, points at the sitemap', /User-agent: \*/.test(robots) && /Disallow: \/api\//.test(robots) && /Sitemap: https:\/\/gotorig\.ca\/sitemap\.xml/.test(robots));
   const sm = await fetch(`${base}/sitemap.xml`), smx = await sm.text();
