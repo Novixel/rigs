@@ -29,7 +29,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text);
   font-size: 17px; }
 .search input::-webkit-search-cancel-button { display: none; }
-.icon-btn { border: 0; background: transparent; width: 40px; height: 40px; border-radius: 50%; color: var(--muted); font-size: 16px; }
+.icon-btn { border: 0; background: transparent; width: 44px; height: 44px; border-radius: 50%; color: var(--muted); font-size: 16px; }
 .fab { flex: none; width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--line); background: var(--card);
   display: grid; place-items: center; box-shadow: 0 4px 18px #0007; color: var(--text); }
 .fab.active { color: #4aa3ff; }
@@ -38,18 +38,26 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .layers { position: fixed; z-index: 1000; right: 10px; top: calc(72px + var(--safe-t)); display: flex; flex-direction: column;
   gap: 6px; }
 .layers button { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 7px 10px;
-  font-size: 13px; color: var(--muted); box-shadow: 0 2px 10px #0006; min-width: 74px; }
+  font-size: 13px; color: var(--muted); box-shadow: 0 2px 10px #0006; min-width: 74px; min-height: 44px; }
 .layers button.on { color: var(--text); border-color: var(--accent); }
 
 /* ---------------------------------------------------------------- bottom sheet */
 .sheet { position: fixed; z-index: 1001; left: 0; right: 0; bottom: 0; background: var(--card);
   border-radius: 18px 18px 0 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 30px #0008;
-  max-height: 46vh; display: flex; flex-direction: column; transition: max-height .22s ease; padding-bottom: var(--safe-b); }
-.sheet.full { max-height: calc(88vh - var(--safe-t)); }
+  max-height: 46vh; max-height: 46dvh; display: flex; flex-direction: column; transition: max-height .22s ease; padding-bottom: var(--safe-b); }
+.sheet.full { max-height: calc(88vh - var(--safe-t)); max-height: calc(100dvh - 76px - var(--safe-t)); }
 .sheet.mini { max-height: 128px; }
-.handle { border: 0; background: transparent; padding: 8px 0 4px; flex: none; }
+.handle { border: 0; background: transparent; padding: 12px 0 10px; flex: none; width: 100%; min-height: 32px; }
 .handle span { display: block; width: 44px; height: 5px; border-radius: 3px; background: #3a404c; margin: 0 auto; }
-.panel { overflow-y: auto; overscroll-behavior: contain; padding: 0 14px 14px; -webkit-overflow-scrolling: touch; }
+.panel { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 14px 14px; -webkit-overflow-scrolling: touch; }
+
+/* Phone keyboard up (app.js sets --kb and --vvh from visualViewport): the panel sits right on top of
+   the keyboard and below the search box, so the results are never hidden under either. */
+@media (max-width: 819px) {
+  body.kb-open .sheet, body.kb-open .sheet.mini, body.kb-open .sheet.full { bottom: var(--kb, 0px); padding-bottom: 0; transition: none;
+    max-height: calc(var(--vvh, 100dvh) - 76px - var(--safe-t)); }
+  body.kb-open .layers, body.kb-open .leaflet-control-container, body.kb-open .navbar { display: none; }
+}
 
 @media (min-width: 820px) {
   .top { right: auto; width: 400px; }
@@ -63,9 +71,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* ---------------------------------------------------------------- content */
 .meta { color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; gap: 8px; margin: 2px 2px 10px; }
+.meta .old { color: var(--recent); font-weight: 650; }   /* data more than 2 days old */
 .chips { display: flex; gap: 6px; overflow-x: auto; margin: 0 -14px 10px; padding: 0 14px; scrollbar-width: none; }
-.chip { flex: none; border: 1px solid var(--line); background: var(--card-2); border-radius: 999px; padding: 6px 12px;
-  font-size: 13px; color: var(--muted); }
+.chip { flex: none; border: 1px solid var(--line); background: var(--card-2); border-radius: 999px; padding: 6px 14px;
+  font-size: 14px; color: var(--muted); min-height: 40px; }
 .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .list { list-style: none; margin: 0; padding: 0; }
 .item { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; background: transparent;
@@ -85,14 +94,19 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 .card h2 { margin: 2px 0 2px; font-size: 24px; letter-spacing: -.01em; }
 .card .status { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-bottom: 12px; }
-.back { border: 0; background: transparent; color: var(--accent); padding: 6px 0; font-weight: 600; margin-bottom: 4px; }
+.back { border: 0; background: transparent; color: var(--accent); padding: 6px 14px 6px 0; font-weight: 600; margin-bottom: 4px; min-height: 44px; font-size: 16px; }
 .loc { font: 600 20px/1.25 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .01em; margin: 6px 0 2px;
   user-select: all; word-break: break-word; }
 .loc small { display: block; font: 13px system-ui, sans-serif; color: var(--muted); letter-spacing: 0; user-select: text; }
 .note { font-size: 13px; color: var(--recent); margin: 6px 0; }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 10px; }
-.btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; border-radius: 12px;
-  border: 1px solid var(--line); background: var(--card-2); color: var(--text); text-decoration: none; font-weight: 600; }
+.btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; border-radius: 12px; padding: 6px 10px;
+  border: 1px solid var(--line); background: var(--card-2); color: var(--text); text-decoration: none; font-weight: 600; text-align: center; min-width: 0; }
+.btn.wide { grid-column: 1 / -1; width: 100%; }
+/* Navigate: stuck to the bottom of the panel so it's always under your thumb. */
+.navbar { position: sticky; bottom: 0; z-index: 2; margin: 12px -14px -14px; padding: 10px 14px calc(10px + var(--safe-b));
+  background: linear-gradient(to top, var(--card) 75%, #171a2100); }
+.navbar .btn { min-height: 56px; width: 100%; }
 .btn.primary { grid-column: 1 / -1; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-size: 17px; }
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 12px 0; font-size: 14px; }
 dl.facts dt { color: var(--muted); }
@@ -115,7 +129,8 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 @media (min-width: 820px) { .leaflet-bottom.leaflet-right { bottom: 0; } }
 
 .toast { position: fixed; z-index: 2000; left: 50%; top: calc(74px + var(--safe-t)); transform: translateX(-50%);
-  background: #000d; color: #fff; padding: 10px 16px; border-radius: 999px; font-size: 14px; }
+  background: #000d; color: #fff; padding: 10px 16px; border-radius: 16px; font-size: 14px; width: max-content;
+  max-width: calc(100vw - 24px); text-align: center; }
 
 /* ---------------------------------------------------------------- refresh + my sites */
 .toprow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 2px 0 10px; }
@@ -128,9 +143,9 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .hint { color: var(--muted); font-size: 13px; margin: 8px 0; }
 
 .title-input { width: 100%; font: 700 22px/1.2 system-ui, sans-serif; color: var(--text); background: transparent;
-  border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; margin: 0 -8px 2px; }
+  border: 1px solid transparent; border-radius: 10px; padding: 6px 8px; margin: 0 -8px 2px; min-height: 44px; }
 .title-input:not([readonly]):hover, .title-input:focus { border-color: var(--line); background: var(--card-2); outline: none; }
-.card textarea, .card input:not(.title-input) { width: 100%; font: 15px/1.4 system-ui, sans-serif; color: var(--text);
+.card textarea, .card input:not(.title-input) { width: 100%; font: 16px/1.4 system-ui, sans-serif;   /* 16px: iOS zooms in on smaller */ color: var(--text);
   background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 .card textarea:focus, .card input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .card textarea { resize: vertical; min-height: 84px; }
@@ -139,7 +154,7 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 
 .routehead { display: flex; align-items: center; justify-content: space-between; }
 .link { border: 0; background: transparent; color: var(--accent); font: 600 14px system-ui, sans-serif; text-transform: none;
-  letter-spacing: 0; padding: 8px 0 8px 12px; min-height: 40px; }
+  letter-spacing: 0; padding: 8px 0 8px 16px; min-height: 44px; }
 .route { list-style: none; margin: 8px 0; padding: 0; }
 .route li { display: flex; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .route .km { flex: none; width: 64px; font: 600 13px ui-monospace, Consolas, monospace; color: var(--accent); }
@@ -153,7 +168,7 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .steptools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .kmfield { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .card .kmfield input { width: 84px; padding: 8px 10px; }
-.tool { min-height: 40px; min-width: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-2); }
+.tool { min-height: 44px; min-width: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-2); }
 .tool.on { color: var(--fresh); border-color: #2c6b48; }
 .tool:disabled { opacity: .35; }
 
@@ -171,6 +186,17 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .pickbar { position: fixed; z-index: 2001; left: 50%; bottom: calc(140px + var(--safe-b)); transform: translateX(-50%);
   display: flex; align-items: center; gap: 12px; background: var(--accent); color: var(--accent-ink); font-weight: 650;
   padding: 6px 6px 6px 16px; border-radius: 999px; box-shadow: 0 4px 18px #0008; max-width: calc(100vw - 20px); }
-.pickbar button { border: 0; border-radius: 999px; background: #0f1115; color: var(--text); padding: 8px 14px; min-height: 40px; }
+.pickbar button { border: 0; border-radius: 999px; background: #0f1115; color: var(--text); padding: 8px 14px; min-height: 44px; }
 .pickbar[hidden] { display: none; }
 @media (min-width: 820px) { .pickbar { bottom: auto; top: calc(10px + var(--safe-t)); left: calc(50% + 210px); } }
+
+/* ---------------------------------------------------------------- small phones (360 px) */
+@media (max-width: 380px) {
+  .panel { padding: 0 12px 12px; }
+  .navbar { margin: 12px -12px -12px; padding-left: 12px; padding-right: 12px; }
+  .chips { margin: 0 -12px 10px; padding: 0 12px; }
+  .loc { font-size: 18px; }
+  .card h2 { font-size: 22px; }
+  .route .km { width: 56px; }
+  .btn { font-size: 14px; }
+}

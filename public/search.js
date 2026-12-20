@@ -8,12 +8,22 @@ export const ALIASES = {
   pd: 'precision', pdc: 'precision',   // Precision Drilling
   esi: 'ensign',                       // Ensign Energy Services
 };
+// One-letter rig prefixes, only when a number follows: "Ovintiv E860" = Ensign rig 860.
+// (A lone letter otherwise stays as typed, and "W5" stays a meridian.)
+export const LETTER_PREFIX = { e: 'ensign' };
 const STOP = new Set(['rig', 'rigs', 'no', 'num', 'number', 'drilling']);
 
-/** "PD534 #2" -> ["precision", "534", "2"] */
+/** "PD534 #2" -> ["precision", "534", "2"]; "Ovintiv E860" -> ["ovintiv", "ensign", "860"] */
 export function queryTokens(text) {
-  return String(text || '').toLowerCase().replace(/[#,]/g, ' ').split(/\s+/)
-    .flatMap((t) => { const m = t.match(/^([a-z]{2,})(\d+[a-z]?)$/); return m ? [m[1], m[2]] : [t]; })
+  const raw = String(text || '').toLowerCase().replace(/[#,]/g, ' ').split(/\s+/).filter(Boolean);
+  return raw
+    .flatMap((t, i) => {
+      const one = t.match(/^([a-z])-?(\d+)$/);   // "e860", "e-860"
+      if (one && LETTER_PREFIX[one[1]]) return [LETTER_PREFIX[one[1]], one[2]];
+      if (LETTER_PREFIX[t] && /^\d+$/.test(raw[i + 1] || '')) return [LETTER_PREFIX[t]];   // "E 860"
+      const m = t.match(/^([a-z]{2,})(\d+[a-z]?)$/);
+      return m ? [m[1], m[2]] : [t];
+    })
     .filter((t) => t && !STOP.has(t))
     .map((t) => ALIASES[t] || t);
 }
@@ -91,4 +101,22 @@ export function matchRigs(entries, text, tiebreak = () => 0) {
   }
   const list = hits.some((h) => !h.weak) ? hits.filter((h) => !h.weak) : hits;
   return list.sort((a, b) => b.s - a.s || tiebreak(a.e, b.e)).map((h) => h.e);
+}
+
+/**
+ * A rig's earlier reports with repeats removed. The regulator files list the same report once
+ * per day it stays in the window, so a rig's history was often the same line two to four times.
+ * (Not called `history`: that would shadow the browser's window.history in app.js.)
+ */
+const eventKey = (h) => [h.date, String(h.activity || '').toLowerCase(), String(h.well || '').replace(/\s+/g, ' ').trim(), h.loc].join('|');
+/** Two reports of the same thing (same time, activity, well and location). */
+export const sameEvent = (a, b) => !!a && !!b && eventKey(a) === eventKey(b);
+export function uniqueEvents(events = []) {
+  const seen = new Set();
+  return events.filter((h) => {
+    const k = eventKey(h);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }

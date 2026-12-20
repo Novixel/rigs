@@ -1,12 +1,13 @@
 import {
   loadTownships, parseLocation, locate, describePoint, formatDLS, formatNTS,
 } from './geo.js';
-import { indexRig, matchRigs, queryTokens } from './search.js';
+import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './search.js';
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
+  directionsWarnings, parseLandmark,
 } from './sites.js';
-import { buildGraph, followDirections, fetchRoads, geocode } from './follow.js';
+import { buildGraph, followDirections, fetchRoads, findStart } from './follow.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -178,13 +179,41 @@ q.addEventListener('input', () => { $('#clear').hidden = !q.value; if (state.vie
 $('#clear').addEventListener('click', () => { q.value = ''; $('#clear').hidden = true; go({ type: 'list' }); q.focus(); });
 $('#search').addEventListener('submit', (e) => {
   e.preventDefault();
-  q.blur();
+  hideKeyboard();
   const loc = parseLocation(q.value);
   if (loc) return goPlace(loc);
   const hits = searchRigs(q.value);
   if (hits.length === 1) go({ type: 'rig', id: hits[0].id });
-  else if (hits.length) map.fitBounds(L.latLngBounds(hits.map((r) => [r.lat, r.lon])).pad(0.15), { maxZoom: 11 });
+  else if (hits.length) {
+    if (sheet.classList.contains('mini')) setSheet('');
+    map.fitBounds(L.latLngBounds(hits.map((r) => [r.lat, r.lon])).pad(0.15), { maxZoom: 11 });
+  }
 });
+
+// The phone keyboard covers the bottom half of the screen, which is where the results are.
+// While it's up, the panel sits on top of it (visualViewport says how tall it is). It is put
+// away on Enter, and as soon as the user touches the results or the map to read them.
+const vv = window.visualViewport;
+function fitKeyboard() {
+  const h = vv ? vv.height : innerHeight;
+  const kb = vv ? Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) : 0;
+  const root = document.documentElement.style;
+  root.setProperty('--kb', kb + 'px');
+  root.setProperty('--vvh', Math.round(h) + 'px');
+  document.body.classList.toggle('kb-open', kb > 80);
+}
+vv?.addEventListener('resize', fitKeyboard);
+vv?.addEventListener('scroll', fitKeyboard);
+fitKeyboard();
+function hideKeyboard() {
+  const el = document.activeElement;
+  if (el === q || (el?.matches?.('input, textarea') && !panel().contains(el))) el.blur();
+}
+q.addEventListener('focus', () => { if (sheet.classList.contains('mini')) setSheet(''); });
+q.addEventListener('blur', () => setTimeout(fitKeyboard, 300));   // some phones don't fire resize when it closes
+// Touching the results (to scroll or pick one) or the map means "I'm done typing".
+for (const ev of ['touchstart', 'wheel']) $('#panel').addEventListener(ev, () => { if (document.activeElement === q) q.blur(); }, { passive: true });
+map.on('dragstart click', () => { if (document.activeElement === q) q.blur(); });
 
 function searchRigs(text) {
   const newest = (a, b) => (b.r.date || '').localeCompare(a.r.date || '');
@@ -306,7 +335,7 @@ function renderList() {
       <button class="btn small" data-refresh>↻ Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
-    <span>${m ? 'Data from ' + ago(m.generated) : 'Loading…'}</span></div>`;
+    <span${m && ageDays(m.generated) > 2 ? ' class="old" title="Rig data is published daily. Tap Refresh data, or check with the site."' : ''}>${m ? (ageDays(m.generated) > 2 ? '⚠ ' : '') + 'Data from ' + ago(m.generated) : 'Loading…'}</span></div>`;
   html += `<div class="chips">${[['all', 'All'], ['AB', 'Alberta'], ['BC', 'BC'], ...contractors.slice(0, 14).map(([c, n]) => [c, `${c} ${n}`])]
     .map(([k, label]) => `<button class="chip ${state.filter === k ? 'on' : ''}" data-filter="${esc(k)}">${esc(label)}</button>`).join('')}</div>`;
   if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
@@ -337,10 +366,12 @@ function rigItem(r) {
 }
 function bindRigItems() { on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig })); }
 
+/** The main Navigate button, kept on screen at the bottom of the panel (one-handed, in a truck). */
+const navBar = (href, label = 'Navigate in Google Maps') =>
+  `<div class="navbar"><a class="btn primary" href="${href}" target="_blank" rel="noopener">${label}</a></div>`;
 function actionButtons(p, label) {
   const saved = siteNear(p);
   return `<div class="actions">
-    <a class="btn primary" href="${gmapsNav(p)}" target="_blank" rel="noopener">Navigate in Google Maps</a>
     <a class="btn" href="${gmapsView(p)}" target="_blank" rel="noopener">Open pin</a>
     <button class="btn" data-share>Share</button>
     <button class="btn" data-copy="${esc(label)}">Copy location</button>
@@ -370,6 +401,7 @@ function renderRig(r) {
     ? '<div class="note">Surface location not published yet. This is the well’s bottom-hole LSD, and the lease can be 1–3 km away. Check the satellite view.</div>' : '';
   const where = describePoint(r.lat, r.lon);
   const alt = r.prov === 'AB' || !where.dls ? '' : `<small>DLS ≈ ${esc(formatDLS(where.dls))}</small>`;
+  const earlier = uniqueEvents(r.history || []).filter((h) => !sameEvent(h, r));   // not `history`: that's window.history
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ All rigs</button>
     <h2>${esc(r.name)}</h2>
@@ -387,10 +419,11 @@ function renderRig(r) {
       <dt>Reported</dt><dd>${esc(r.date?.replace('T', ' '))}</dd>
       <dt>Contractor</dt><dd>${esc(r.contractorFull)}</dd>
     </dl>
-    ${r.history?.length ? `<h3>Earlier activity</h3><ul class="list hist">${r.history.map((h) => `<li><div class="item">
+    ${earlier.length ? `<h3>Earlier activity</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
       <span class="dot ${freshness(h.date)}"></span><span class="main"><div class="sub" style="color:var(--text)">${esc(h.loc || '')}</div>
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
     ${footer()}
+    ${navBar(gmapsNav(p))}
   </div>`;
   bindActions(`${r.name} — ${r.loc}`, {
     name: `${r.name} · ${r.operator ? r.operator.replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim() : r.well}`,
@@ -421,6 +454,7 @@ function renderPlace(v) {
     ${actionButtons(p, g.label)}
     ${near.length ? `<h3>Rigs nearby</h3><ul class="list">${near.map(({ r }) => rigItem(r)).join('')}</ul>` : ''}
     ${footer()}
+    ${navBar(gmapsNav(p))}
   </div>`;
   bindActions(g.label, { name: g.label, lat: g.lat, lon: g.lon, loc: g.label });
   bindRigItems();
@@ -503,7 +537,8 @@ function renderSite(s, v) {
         ${st.km ? `<em${st.kmAuto ? ' title="Measured on the road map"' : ''}>${st.kmAuto ? '≈' : ''}${Math.round(st.km * 10) / 10} km</em>` : ''}</span>${st.lat != null ? `<span class="pinned" title="${st.auto ? 'Placed by the app from your directions' : 'Point set on map'}">${st.auto ? '◉' : '●'}</span>` : ''}</li>`).join('')}
       <li class="ends"><span class="km">${odo(total)}</span><span class="txt">Arrive: ${esc(s.name)}</span></li></ol>`
     : `<p class="hint">No route yet. Add the turns your crew has to take (compliance routes, road bans, the gate to use).
-      Set a map point on each turn and Google Maps will be sent through them.</p>`;
+      Set a map point on each turn and Google Maps will be sent through them.</p>
+      ${shared ? '' : '<div class="actions"><button class="btn wide" data-paste-open>📋 Paste or type directions</button></div>'}`;
   const autoBtn = steps.length && !shared ? `<button class="btn" data-auto>🧭 Place pins for me</button>` : '';
   const legs = pts ? routeLegs(s) : [];
   const a = v.auto;
@@ -517,7 +552,10 @@ function renderSite(s, v) {
         <button class="btn small" data-sat>Satellite view</button>
         <button class="btn small" data-auto-hide>Hide</button></div></div>` : '';
 
-  const routeEdit = `<label class="field">Start from<input data-f="start" value="${esc(s.route.start)}" maxlength="200"
+  const pasteBox = `<label class="field">Type or paste directions
+      <textarea data-paste rows="4" placeholder="From Dawson Creek go 5 km then right 60 km then left 7 km to the cool road&#10;Down that road 5 km&#10;Right into site"></textarea></label>
+    <button class="btn wide" data-paste-add>Add these as steps</button>`;
+  const routeEdit = `${steps.length ? '' : pasteBox}<label class="field">Start from<input data-f="start" value="${esc(s.route.start)}" maxlength="200"
       placeholder="e.g. Dawson Creek, Hwy 97 &amp; Hwy 2"></label>
     <ol class="route edit">${steps.map((st, i) => `<li data-i="${i}">
       <span class="km" data-odo="${i}">${odo(starts[i])}</span>
@@ -532,9 +570,7 @@ function renderSite(s, v) {
         </div></div></li>`).join('')}</ol>
     <div class="actions"><button class="btn" data-add-step>+ Add a step</button>
       <button class="btn" data-clear-route ${steps.length ? '' : 'disabled'}>Clear route</button></div>
-    <label class="field">Type or paste directions
-      <textarea data-paste rows="4" placeholder="From Dawson Creek go 5 km then right 60 km then left 7 km to the cool road&#10;Down that road 5 km&#10;Right into site"></textarea></label>
-    <button class="btn" data-paste-add>Add these as steps</button>
+    ${steps.length ? pasteBox : ''}
     <p class="hint">Write them the way you'd tell a driver: “hwy 49 to BA road 24.5 km, turn right past the plant, right 0.2 km, left into lease”.
       Each turn becomes a step, and distances are added up as an odometer (“at km 65, turn left”).
       Then tap 🧭 <b>Place pins for me</b>: the app drives your steps on the OpenStreetMap road map and drops a pin past each turn.
@@ -548,10 +584,10 @@ function renderSite(s, v) {
     <div class="loc">${esc(s.loc || '')}<small>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, s)} of you` : ''}</small></div>
     <div class="actions">
       ${pts ? (legs.length === 1
-      ? `<a class="btn primary" href="${legs[0].url}" target="_blank" rel="noopener">Navigate via my route (${pts} turn${pts === 1 ? '' : 's'})</a>`
+      ? ''
       : legs.map((l, i) => `<a class="btn ${i ? '' : 'primary'}" href="${l.url}" target="_blank" rel="noopener">Leg ${i + 1} of ${legs.length}: pins ${l.from}–${l.to}${i === legs.length - 1 ? ' → site' : ''}</a>`).join(''))
         + `<a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
-    : `<a class="btn primary" href="${gmapsNav(s)}" target="_blank" rel="noopener">Navigate in Google Maps</a>`}
+    : ''}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
       <button class="btn" data-share-site>Share site</button>
       <button class="btn" data-copy-dir>Copy as text</button>
@@ -568,6 +604,7 @@ function renderSite(s, v) {
     ${edit ? routeEdit : routeView}
     ${autoBtn ? `<div class="actions">${autoBtn}</div>` : ''}
     ${shared ? '' : '<div class="actions"><button class="btn danger" data-delete>Delete site</button></div>'}
+    ${!pts ? navBar(gmapsNav(s)) : legs.length === 1 ? navBar(legs[0].url, `Navigate via my route (${pts} turn${pts === 1 ? '' : 's'})`) : ''}
   </div>`;
 
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
@@ -618,6 +655,7 @@ function renderSite(s, v) {
   });
   const redraw = () => { touch(s); render(); };
   on('[data-edit]', 'click', () => { v.edit = !v.edit; render(); });
+  on('[data-paste-open]', 'click', () => { v.edit = true; render(); setSheet('full'); panel().querySelector('[data-paste]')?.focus(); });
   on('[data-delete]', 'click', () => {
     if (!confirm(`Delete “${s.name}” and its notes and route? This can’t be undone.`)) return;
     state.sites = state.sites.filter((x) => x.id !== s.id);
@@ -633,11 +671,15 @@ function renderSite(s, v) {
     if (confirm('Remove every step of this route?')) { s.route.steps = []; redraw(); }
   });
   on('[data-paste-add]', 'click', () => {
-    const add = parseDirections(panel().querySelector('[data-paste]').value);
+    const pasted = panel().querySelector('[data-paste]').value;
+    const add = parseDirections(pasted);
     if (!add.length) return toast('Type some directions first');
-    s.route.steps.push(...add.slice(0, 40 - s.route.steps.length));
+    const room = 40 - s.route.steps.length;
+    const warn = directionsWarnings(pasted, room);
+    s.route.steps.push(...add.slice(0, room));
     redraw();
-    toast(`Added ${add.length} step${add.length === 1 ? '' : 's'}. Now set a map point on each turn.`, 3500);
+    const n = Math.min(add.length, room);
+    toast(`Added ${n} step${n === 1 ? '' : 's'}.${warn.length ? ' ' + warn.join(' ') : ' Now set a map point on each turn, or tap 🧭.'}`, warn.length ? 9000 : 3500);
   });
   on('[data-del]', 'click', (b) => { s.route.steps.splice(+b.dataset.del, 1); redraw(); });
   on('[data-up]', 'click', (b) => { const i = +b.dataset.up; [s.route.steps[i - 1], s.route.steps[i]] = [s.route.steps[i], s.route.steps[i - 1]]; redraw(); });
@@ -674,12 +716,18 @@ async function autoPins(s, v, btn) {
     // Where the route starts: the "Start from" box, "From Dawson Creek ..." in step 1, or step 1's own pin.
     const startText = (s.route.start.trim() || stepIntent(steps[0].text).start || '').slice(0, 120);
     let start = null;
+    let why = '';
     if (steps[0].lat != null && !steps[0].auto) start = [steps[0].lat, steps[0].lon];
-    else if (startText) { say('Finding the start…'); start = await geocode(startText, [s.lat, s.lon]); }
+    else if (startText) {
+      say('Finding the start…');
+      // "hwy 40 traffic circle", "Hwy 97 & Hwy 2": found on the road map near the site; a town: the place search.
+      try { start = await findStart(startText, [s.lat, s.lon], parseLandmark(startText)); } catch (err) { why = err.message; }
+    }
     if (!start && steps[0].lat != null) start = [steps[0].lat, steps[0].lon];
     if (!start) {
-      toast(startText ? `Couldn't find “${startText}” on the map. Set a point on step 1 where the route starts.`
-        : 'Where does the route start? Type a town in “Start from”, or set a point on step 1.', 5000);
+      toast(why ? `${why}. Check your signal, or set a point on step 1 where the route starts.`
+        : startText ? `Couldn't find “${startText}” on the map. Set a point on step 1 where the route starts.`
+          : 'Where does the route start? Type a town in “Start from”, or set a point on step 1.', 6000);
       return;
     }
     if (!s.route.start.trim() && startText) s.route.start = startText;

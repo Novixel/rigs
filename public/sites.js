@@ -120,32 +120,71 @@ function distancesIn(text) {
 //   "to <road>"      "hwy 49 to BA road", "24.5 km to Cabin rd" (turn onto that road, side unknown)
 const ROADWORD = String.raw`(?:road|rd|hwy|highway|trail|lane|ln|ave|avenue|street|st|drive|dr|fsr|lease road|access road)`;
 const NUMROAD = String.raw`(?:hwy|highway|rr|range\s*road|range\s*rd|twp|twp\s*rd|township\s*road|township\s*rd|road|rd)\s*#?\s*\d+[a-z]?(?![.,]?\d|\s*(?:km|kms|k|m|kilomet\w*|met(?:er|re)s?)\b)`;
-const TURN_AT = new RegExp(String.raw`\b(?:(?:turn|hang\s+a|take\s+a|make\s+a|hook\s+a|go)\s+)?(?:right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)`, 'gi');
+const TURN_AT = new RegExp(String.raw`\b(?:(?:turn|hang\s+a|take\s+a|make\s+a|hook\s+a|go|bear|veer)\s+)?(?:(?:sharp|hard|slight|quick)\s+)?(?:right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)`, 'gi');
 const TO_ROAD = new RegExp(String.raw`\b(?:to|onto|until|till|up\s+to)\s+(?:the\s+)?(?:${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'gi');
+//   "continue straight on 11-15 access for 3 km" (no turn, but its own step and its own pin)
+const STRAIGHT = /\b(?:(?:continue|keep(?:\s+going)?|carry\s+on|go|stay)\s+straight|straight\s+(?:on|onto|through|thru|across|past))\b/i;
+const STRAIGHT_AT = new RegExp(String.raw`\b(?:continue|keep(?:\s+going)?|carry\s+on|go|stay)\s+straight\b`, 'gi');
+// A road named right after on/onto needs no "road" word: "left onto Canfor for 11.6km", "right on Cut Across 7.5 km".
+const BARE_ONTO = new RegExp(String.raw`\b(?:right|left|rt|lt|straight)\s+(?:on|onto)\s+(?:the\s+)?([a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?)(?=\s+(?:for|travel|go|drive|about|approx|around|roughly|until|till|then|to|past|and|~|\d)\b|\s*~|\s*[.,;!]|\s*$)`, 'i');
+const FILLER = /^(?:the|a|an|this|that|there|here)$/i;
+// "From the hwy 40 traffic circle", "From Hwy 97 & Hwy 2": a place on the highway network, not a town.
+const HWY = String.raw`(?:hwy|highway)\s*#?\s*\d+[a-z]?`;
+const LANDMARK_WORD = String.raw`(?:traffic\s+circle|roundabout|circle|junction|jct|intersection|interchange|overpass|cloverleaf)`;
+const LANDMARK_START = new RegExp(String.raw`^(${HWY}(?:\s*(?:&|and|\/|x|at)\s*${HWY})?(?:\s+${LANDMARK_WORD})?)\b`, 'i');
+
+/**
+ * "hwy 40 traffic circle" -> { kind: 'roundabout', refs: ['40'] }
+ * "Hwy 97 & Hwy 2"        -> { kind: 'junction', refs: ['97', '2'] }
+ * Anything else (a town name, a bare "hwy 40") -> null.
+ */
+export function parseLandmark(text) {
+  const t = String(text || '').trim().replace(/^(?:the|a)\s+/i, '');
+  const m = t.match(LANDMARK_START);
+  if (!m) return null;
+  const refs = [...m[1].matchAll(/(?:hwy|highway)\s*#?\s*(\d+[a-z]?)/gi)].map((x) => x[1].toLowerCase());
+  if (/traffic\s+circle|roundabout|circle/i.test(m[1])) return { kind: 'roundabout', refs: refs.slice(0, 1) };
+  if (refs.length === 2) return { kind: 'junction', refs };
+  return null;
+}
 
 /**
  * What one step asks for: which way to turn at its start, the road to turn onto, a compass
  * heading, the km to drive after the turn, and whether it ends the trip ("into the lease").
- * @returns {{ side: 'right'|'left'|null, onto: string|null, heading: string|null, km: number|null, into: boolean, start: string|null }}
+ * @returns {{ side: 'right'|'left'|null, onto: string|null, heading: string|null, km: number|null, into: boolean, straight: boolean, start: string|null }}
  */
 export function stepIntent(text) {
   const t = String(text || '');
   const side = (t.match(/\b(right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)/i)?.[1] || '').toLowerCase();
   const onto = t.match(new RegExp(String.raw`\b(?:right|left|rt|lt)\s+(?:on|onto|at|to|into)\s+(?:the\s+)?(${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i'))?.[1]
     || t.match(new RegExp(String.raw`\b(?:to|onto|until|till|up\s+to)\s+(?:the\s+)?(${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i'))?.[1]
+    || t.match(BARE_ONTO)?.[1]?.replace(/^(?:the)\s+/i, '')
     || t.match(new RegExp(String.raw`\b(${NUMROAD})\b`, 'i'))?.[1]   // "hwy 49", "north on RR 64"
     || null;
   const heading = (t.match(/\b(north|south|east|west)(?:bound)?\b/i)?.[1] || '').toLowerCase() || null;
   const ks = distancesIn(t);
-  const start = t.match(/^\W*(?:from|form|frm|start(?:ing)?(?:\s+(?:at|from|in))?|leave|leaving)\s+(.+?)(?=\s*(?:\.|,|;|$)|\s+(?:take|go|head|drive|travel|on|north|south|east|west|hwy|highway)\b)/i)?.[1]?.trim() || null;
+  const start = startOf(t);
   return {
     side: side ? (side[0] === 'r' ? 'right' : 'left') : null,
     onto: onto ? onto.replace(/\s+/g, ' ').trim() : null,
     heading,
     km: ks.length ? Math.round(ks.reduce((a, b) => a + b, 0) * 1000) / 1000 : null,
     into: /\binto\b/i.test(t) && !/\binto\s+(?:town|the\s+city)\b/i.test(t),
+    straight: !side && STRAIGHT.test(t),
     start,
   };
+}
+
+/** "From the hwy 40 traffic circle travel 22.5km" -> "hwy 40 traffic circle"; "From Dawson Creek take hwy 49" -> "Dawson Creek". */
+function startOf(t) {
+  const m = t.match(/^\W*(?:from|form|frm|start(?:ing)?(?:\s+(?:at|from|in))?|leave|leaving)\s+(.+)$/i);
+  if (!m) return null;
+  const rest = m[1].replace(/^(?:(?:the|a|an)\s+)+/i, '');
+  const lm = rest.match(LANDMARK_START);
+  if (lm && parseLandmark(lm[1])) return lm[1].replace(/\s+/g, ' ').trim();   // highway landmarks win
+  if (lm) return null;   // "from hwy 49 east": a road, not a place (step 1 joins that road)
+  const place = rest.match(/^(.+?)(?=\s*(?:\.|,|;|$)|\s+(?:take|go|head|drive|travel|on|north|south|east|west|hwy|highway)\b)/i)?.[1]?.trim();
+  return place && !FILLER.test(place) && /[a-z]{2}/i.test(place) ? place : null;
 }
 
 /**
@@ -156,11 +195,19 @@ export function stepIntent(text) {
  *   "hwy 49 to BA road travel for 24.5km to Cabin rd. Turn right go past the plant ..." -> one step per turn
  */
 export function parseDirections(text) {
+  return splitDirections(text).slice(0, LIMITS.steps).map(({ text: t }) => ({ text: t.slice(0, LIMITS.step), km: stepIntent(t).km, lat: null, lon: null }));
+}
+
+function splitDirections(text) {
   const pieces = [];
   for (const line of String(text || '').split(/\r?\n|;|,?\s+\bthen\b\s+/i)) {
     const l = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '');           // drop list markers: "1.", "2)", "-"
     const cuts = new Set([0]);
-    for (const re of [TURN_AT, TO_ROAD]) for (const m of l.matchAll(re)) cuts.add(m.index);
+    const turnEnds = [];
+    for (const m of l.matchAll(TURN_AT)) { cuts.add(m.index); turnEnds.push(m.index + m[0].length); }
+    for (const m of l.matchAll(STRAIGHT_AT)) cuts.add(m.index);
+    // "Left onto Gold rd for 19km" is one step: the "onto" belongs to the turn just before it.
+    for (const m of l.matchAll(TO_ROAD)) if (!turnEnds.some((e) => e <= m.index && !l.slice(e, m.index).trim())) cuts.add(m.index);
     const at = [...cuts].sort((a, b) => a - b);
     at.forEach((c, i) => pieces.push({ text: l.slice(c, at[i + 1] ?? l.length).trim(), line: i === 0 }));
   }
@@ -168,7 +215,7 @@ export function parseDirections(text) {
   for (const p of pieces) {
     if (!p.text.replace(/[\s.,]+/g, '')) continue;
     const it = stepIntent(p.text), prev = steps.at(-1);
-    const turns = it.side || it.onto || it.heading;
+    const turns = it.side || it.onto || it.heading || it.straight;
     // "to Cabin rd." followed by "Turn right ..." is one turn: onto Cabin rd, to the right.
     if (prev && prev.bare && it.side) {
       prev.text = `${prev.text} ${p.text}`; prev.bare = false; continue;
@@ -179,9 +226,32 @@ export function parseDirections(text) {
       prev.text = `${prev.text} ${p.text}`; prev.bare = false; continue;   // "down that road 5 km" on its own line
     }
     // A bare "to Cabin rd." (no side, no distance, nothing else to do) waits for its "turn right".
-    steps.push({ text: p.text, bare: !!it.onto && !it.side && it.km == null && !/\b(?:go|drive|travel|past|continue|follow)\b/i.test(p.text) });
+    steps.push({ text: p.text, bare: !!it.onto && !it.side && !it.straight && it.km == null && !/\b(?:go|drive|travel|past|continue|follow)\b/i.test(p.text) });
   }
-  return steps.slice(0, LIMITS.steps).map(({ text: t }) => ({ text: t.slice(0, LIMITS.step), km: stepIntent(t).km, lat: null, lon: null }));
+  return steps;
+}
+
+// Words a sentence can't end on: pasted text that stops on one was cut off (a text-message
+// preview, a copy that missed the last line). Crews do end on "into" ("left into"), so it only warns.
+const DANGLING = /\b(?:to|onto|on|into|the|a|an|and|for|at|then|turn|take|go|travel|drive|head|past|of|with|until|till|toward|towards|via|from|by|about|approx|another)$/i;
+
+/**
+ * Problems with pasted directions the user should know about: the text looks cut off, or some of
+ * it won't fit (more than 40 steps, a step over 300 characters). [] when it's fine.
+ */
+export function directionsWarnings(text, room = LIMITS.steps) {
+  const t = String(text || '').trim();
+  if (!t) return [];
+  const notes = [];
+  const end = t.replace(/[\s"')\]]+$/, '');
+  const tail = end.split(/\s+/).slice(-4).join(' ');
+  if (/(?:\.\.\.|…)$/.test(end) || (!/[.!?]$/.test(end) && DANGLING.test(end)))
+    notes.push(`The directions stop at “…${tail.replace(/(?:\.\.\.|…)$/, '')}”, so they look cut off. Check that you copied the whole message.`);
+  const all = splitDirections(t);
+  if (all.length > room) notes.push(`Only the first ${room} step${room === 1 ? '' : 's'} fit. The last ${all.length - room} were left out.`);
+  const long = all.slice(0, room).findIndex((p) => p.text.length > LIMITS.step);
+  if (long >= 0) notes.push(`Step ${long + 1} is longer than ${LIMITS.step} characters, so its end was cut. Split it into two steps.`);
+  return notes;
 }
 
 /** Odometer reading at the start of each step, and the total. */

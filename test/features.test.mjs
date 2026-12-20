@@ -1,9 +1,10 @@
 // Search + My Sites helpers. Run: node test/features.test.mjs
 import fs from 'node:fs';
-import { queryTokens, indexRig, scoreRig, editDistance, matchRigs } from '../public/search.js';
+import { queryTokens, indexRig, scoreRig, editDistance, matchRigs, uniqueEvents, sameEvent } from '../public/search.js';
 import {
   cleanSite, loadSites, saveSites, mergeSites, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, routeWaypoints, gmapsRouteUrl, directionsText, STORE_KEY,
+  directionsWarnings, stepIntent, parseLandmark,
 } from '../public/sites.js';
 
 let failed = 0;
@@ -39,12 +40,37 @@ check('0505341 still finds a licence', eq(search('0505341'), ['PRECISION-153']))
 check('53 (still typing) -> rig numbers starting 53', eq(search('53').sort(), ['ENSIGN-534', 'PRECISION-534']));
 check('nonsense matches nothing', search('zzzz 999').length === 0);
 
+// field notes: "Ovintiv E860" = Ensign rig 860 for operator Ovintiv (E = Ensign)
+const field = [...rigs,
+  { id: 'ENSIGN-860', name: 'Ensign 860', contractor: 'Ensign', contractorFull: 'Ensign Drilling', rig: '860', operator: 'Ovintiv Canada ULC', well: 'OVV HZ ELM 12-10-69-7', loc: '09-35-068-07 W6M', licence: '0526274', prov: 'AB' },
+  { id: 'NABORS-860', name: 'Nabors 860', contractor: 'Nabors', contractorFull: 'Nabors Drilling', rig: '860', operator: 'Tourmaline Oil Corp.', well: 'TOU HZ', loc: '12-01-068-07 W6M', licence: '0520000', prov: 'AB' },
+  { id: 'ENSIGN-879', name: 'Ensign 879', contractor: 'Ensign', contractorFull: 'Ensign Drilling Inc.', rig: '879', operator: 'Ovintiv Canada ULC', well: 'OVV HZ 104 ELM 2-19-67-6', loc: '14-30-067-06 W6M', licence: '0525165', prov: 'AB' }]
+  .map((r) => ({ r, ix: indexRig(r) }));
+const fsearch = (q) => matchRigs(field, q).map((e) => e.r.id);
+check('tokens: Ovintiv E860', eq(queryTokens('Ovintiv E860'), ['ovintiv', 'ensign', '860']), JSON.stringify(queryTokens('Ovintiv E860')));
+check('tokens: "E 860" and "e-860"', eq(queryTokens('E 860'), ['ensign', '860']) && eq(queryTokens('e-860'), ['ensign', '860']));
+check('tokens: a lone E or W5 is left alone', eq(queryTokens('e'), ['e']) && eq(queryTokens('w5'), ['w5']));
+check('Ovintiv E860 -> Ensign 860 only', eq(fsearch('Ovintiv E860'), ['ENSIGN-860']), JSON.stringify(fsearch('Ovintiv E860')));
+check('Ovintiv E879 -> Ensign 879 at 14-30-067-06 W6M', eq(fsearch('Ovintiv E879'), ['ENSIGN-879']) && field.find((e) => e.r.id === 'ENSIGN-879').r.loc === '14-30-067-06 W6M');
+check('E860 -> Ensign, not Nabors', eq(fsearch('E860'), ['ENSIGN-860']));
+check('bare 860 -> every rig 860', eq(fsearch('860').sort(), ['ENSIGN-860', 'NABORS-860']));
+check('bare 879 and ovintiv 879', eq(fsearch('879'), ['ENSIGN-879']) && eq(fsearch('ovintiv 879'), ['ENSIGN-879']));
+
+// rig history: the regulator files repeat a report once per day it stays in the window
+const rep = { date: '2026-11-21T20:26', activity: 'Drill to LD', well: 'OVV HZ  ELM 3-19-67-6', loc: '14-30-067-06 W6M' };
+const hist = [rep, { ...rep }, { ...rep, well: 'OVV HZ ELM 3-19-67-6' }, { ...rep, date: '2026-11-09T21:00', activity: 'Resumption' }, { ...rep, date: '2026-11-09T21:00', activity: 'Resumption' }];
+check('history: repeats removed, order kept', eq(uniqueEvents(hist).map((h) => h.date), ['2026-11-21T20:26', '2026-11-09T21:00']));
+check('history: same event as the current report', sameEvent(rep, { ...rep, activity: 'drill to ld' }) && !sameEvent(rep, { ...rep, loc: 'x' }) && !sameEvent(rep, null));
+
 // against today's real data, when it exists
 try {
   const real = JSON.parse(fs.readFileSync(new URL('../public/data/rigs.json', import.meta.url))).rigs;
   const p = real.find((r) => r.contractor === 'Precision');
   const hit = real.map((r) => ({ r, s: scoreRig(indexRig(r), queryTokens(`PD ${p.rig}`)) })).filter((x) => x.s).sort((a, b) => b.s - a.s)[0];
   check(`real data: PD ${p.rig} -> ${p.name}`, hit?.r.id === p.id);
+  const rix = real.map((r) => ({ r, ix: indexRig(r) }));
+  const e879 = real.find((r) => r.id === 'ENSIGN-879');
+  if (e879) check('real data: Ovintiv E879 -> Ensign 879', matchRigs(rix, 'Ovintiv E879')[0]?.r.id === 'ENSIGN-879');
 } catch { console.log('skip  real data (no rigs.json)'); }
 
 // ------------------------------------------------------------------ sites
@@ -59,6 +85,30 @@ check('parse: 5 steps', steps.length === 5, JSON.stringify(steps.map((s) => s.te
 check('parse: km', eq(steps.map((s) => s.km), [5, 60, 7, 5, null]));
 check('parse: list marker dropped, leading distance kept',
   steps[4].text === 'right into site' && parseDirections('5 km north on RR 64')[0].text === '5 km north on RR 64');
+
+// directions from the field (Dec 18 handoff + field notes)
+const EXCAL = 'From the highway 40 traffic circle travel 22.5km. Left onto Canfor for 11.6km. Left onto Gold rd for 19km. Continue straight on 11-15 access for 3km into';
+const ex = parseDirections(EXCAL), exI = ex.map((x) => stepIntent(x.text));
+check('Excalibur: start, Canfor, Gold rd, continue straight', ex.length === 4, JSON.stringify(ex.map((x) => x.text)));
+check('"Left onto Gold rd for 19km" stays one step', ex[2].text === 'Left onto Gold rd for 19km.' && exI[2].side === 'left' && exI[2].onto === 'Gold rd' && ex[2].km === 19);
+check('bare road name after onto: Canfor', exI[1].onto === 'Canfor' && exI[1].side === 'left' && ex[1].km === 11.6);
+check('continue straight is its own step', exI[3].straight && exI[3].side === null && exI[3].onto === '11-15 access' && ex[3].km === 3);
+check('"the" is never the start; the highway landmark is', exI[0].start === 'highway 40 traffic circle' && ex[0].km === 22.5, exI[0].start);
+check('start: town names still work', stepIntent('From Grande Prairie take Hwy 43 west 40 km').start === 'Grande Prairie'
+  && stepIntent('Form dawson creek.. hwy 49 to BA road').start === 'dawson creek' && stepIntent('From the plant go 5 km').start === 'plant');
+check('start: filler only -> none', stepIntent('From the hwy 49 east 5 km').start === null && stepIntent('from there go 5 km').start === null);
+check('landmarks', eq(parseLandmark('hwy 40 traffic circle'), { kind: 'roundabout', refs: ['40'] })
+  && eq(parseLandmark('Hwy 97 & Hwy 2'), { kind: 'junction', refs: ['97', '2'] }) && eq(stepIntent('From Hwy 97 & Hwy 2 go north 5 km').start, 'Hwy 97 & Hwy 2')
+  && parseLandmark('Dawson Creek') === null && parseLandmark('hwy 40') === null);
+const E879 = "From GP take Hwy 40 south 25.8 km. Right on Twp Rd 690 for 2.3 km. Left on the gravel 9.6 km. Right on Paul's Cut Across 7.5 km. Sharp left onto the Pincher 1.44 km. Right into site";
+const en = parseDirections(E879), enI = en.map((x) => stepIntent(x.text));
+check('Ensign 879 directions: 6 steps, "sharp left" is a turn', en.length === 6 && enI[4].side === 'left' && enI[4].onto === 'Pincher' && en[4].km === 1.44, JSON.stringify(en.map((x) => x.text)));
+check('Ensign 879 directions: roads and km', eq(en.map((x) => x.km), [25.8, 2.3, 9.6, 7.5, 1.44, null]) && enI[1].onto === 'Twp Rd 690' && enI[3].onto === "Paul's Cut Across" && enI[0].start === 'GP');
+check('cut-off text is reported', directionsWarnings(EXCAL).length === 1 && /cut off/.test(directionsWarnings(EXCAL)[0]) && /3km into/.test(directionsWarnings(EXCAL)[0]));
+check('cut-off: trailing "onto" and "…"', directionsWarnings('right 5 km then left onto').length === 1 && directionsWarnings('right 5 km then left on RR 64…').length === 1);
+check('complete text is not flagged', directionsWarnings(E879).length === 0 && directionsWarnings('left 2 km to the lease.').length === 0);
+check('too many steps / long step are reported', /first 3 steps/.test(directionsWarnings('right 1 km\nleft 1 km\nright 1 km\nleft 1 km.', 3)[0])
+  && /longer than 300/.test(directionsWarnings('go ' + 'x'.repeat(320) + '.').join()));
 
 const od = odometer(steps);
 check('odometer', eq(od.starts, [0, 5, 65, 72, 77]) && od.total === 77, JSON.stringify(od));

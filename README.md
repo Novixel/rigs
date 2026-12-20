@@ -11,8 +11,10 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 - **Works offline**: LSD/NTS conversion runs on the phone. The app shell, the grid, the last rig data and the map tiles you've viewed are cached.
   Install it from the browser menu ("Add to Home screen") and it behaves like an app.
 - **Shareable links**: `…/#rig=PRECISION-309` or `…/#q=15-31-42-6 W5`. Text a link to the crew.
-- **Forgiving search**: "PD 534", "pd534", "ovintiv 534", "ens 141" and small typos ("ovintive") all work. An exact rig number
-  ranks first, and rigs that only contain the digits in a licence are dropped. Shorthand lives in `ALIASES` in `public/search.js`.
+- **Forgiving search**: "PD 534", "pd534", "ovintiv 534", "ens 141" and small typos ("ovintive") all work. Field shorthand
+  "<operator> E<number>" means Ensign: "Ovintiv E860" finds Ensign 860, and a bare "879" finds every rig 879. An exact rig number
+  ranks first, and rigs that only contain the digits in a licence are dropped. Shorthand lives in `ALIASES` and `LETTER_PREFIX`
+  in `public/search.js`.
 - **My sites**: save any rig location, LSD or map spot with notes (gate codes, contacts, check-in). They're stored in this browser
   only (`localStorage`, key `rigs-sites-v1`). You can back up to or restore from a JSON file, and send a site to the crew as a link
   (`#share=…`). The whole site travels inside the link, so no server is needed.
@@ -25,8 +27,19 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   (Hwy 49, RR 115) add confidence. Every plausible reading is kept and the one that ends at the saved site wins. Pins go just
   past each turn so Google has to take that road; blank distances are filled in from the map (shown as ≈). It says when a
   turn can't be found (lease roads are often unmapped) or when the typed km disagree with the map. Roads come from the free
-  Overpass API (can take up to a minute when busy) and are cached on the phone, so a re-run is instant.
+  Overpass API (four mirrors, tried in turn; can take up to a minute when busy) and are cached on the phone, so a re-run is instant.
+  - Starts can be highway landmarks: "From the hwy 40 traffic circle" or "From Hwy 97 & Hwy 2" are found on the road map
+    (the roundabout or junction nearest the site), with the place search as a fallback. "GP", "DC" and "FSJ" are towns.
+  - "Continue straight on X for N km" is its own step and pin. Roundabouts count as one junction you drive straight through.
+  - Local road names are matched to the map in `ROAD_ALIASES` (`public/follow.js`): Paul's Cut Across = Two Lakes Cut Across,
+    the Pincher = Penny Pincher, Canfor = Canfor 2000 Rd, Gold Road = Gold Ck Rd.
+  - Pasted text that stops mid-sentence ("…for 3km into") gets a "looks cut off" warning, and so do steps that don't fit.
+  - When the best reading misses the site, only the pins that can still reach it are offered, with a note saying where the
+    map runs out.
 - **Long routes**: more than 9 pins are split into Google Maps legs ("Leg 1 of 3"), each ending on a pin.
+- **Phone first**: built for 360–430 px screens and one hand. The Navigate button stays at the bottom of the panel, tap targets
+  are at least 44 px, inputs are 16 px (no iOS zoom), and while the keyboard is up the results sit between the search box and
+  the keyboard; it closes on Enter or as soon as you touch the results or the map. Rig data over 2 days old is flagged in amber.
 - **Refresh data**: fetches the newest published `rigs.json` and app version. Browsers can't fetch the regulators' files directly
   (no CORS), so new data appears after the next publish.
 
@@ -46,7 +59,8 @@ scripts/
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
 test/geo.test.mjs       checks the converters against official government coordinates
 test/features.test.mjs  search ranking, directions parsing, share links, site storage
-test/follow.test.mjs    auto-pins on real roads (fixture: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6)
+test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
+                        south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```
 
 Data sources, formats and accuracy numbers are in [docs/RESEARCH.md](docs/RESEARCH.md).

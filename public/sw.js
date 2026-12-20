@@ -1,6 +1,6 @@
 // Offline support: the app shell and LSD grid work with no signal; rig data is
 // network-first so it's fresh when possible; visited map tiles are kept for the field.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles'; // prefixed: novixel.ca is shared with other apps
 const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'icons/icon.svg', 'icons/icon-192.png',

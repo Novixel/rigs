@@ -7,6 +7,7 @@
 //          BCER      Well Surface Hole (Permitted)  (WA number -> surface coordinates)
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { loadTownships, parseLocation, locate, formatLocation } from '../public/geo.js';
+import { uniqueEvents, sameEvent } from '../public/search.js';
 import { unzip } from './lib/zip.mjs';
 import { parseST49, parseST1, parseBCRigList, brandOf, codesIn, cleanContractor, splitRigName, rigKey } from './lib/parsers.mjs';
 
@@ -191,7 +192,8 @@ const rigs = [...byRig.entries()].map(([key, evs]) => {
   const { brand: name, contractorBaId, ...cur } = evs[0];
   return {
     id: key, name: `${name} ${cur.rig}`, ...cur, contractor: name, contractorFull: cur.contractor,
-    history: evs.slice(1, 10).map(({ date, activity, well, loc, lat, lon, acc }) => ({ date, activity, well, loc, lat, lon, acc })),
+    history: uniqueEvents(evs.slice(1)).filter((h) => !sameEvent(h, evs[0])).slice(0, 9)
+      .map(({ date, activity, well, loc, lat, lon, acc }) => ({ date, activity, well, loc, lat, lon, acc })),
   };
 }).sort((a, b) => a.contractor.localeCompare(b.contractor) || (parseInt(a.rig) - parseInt(b.rig)));
 
