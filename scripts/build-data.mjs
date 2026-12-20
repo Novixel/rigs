@@ -187,6 +187,11 @@ const [ab, bc] = await Promise.all([
 if (!ab && !bc) throw new Error('No data sources succeeded');
 
 const round = (v) => (v == null ? null : Math.round(v * 1e5) / 1e5);
+const kmBetween = (a, b) => {
+  const r = Math.PI / 180, dl = (b.lat - a.lat) * r, dn = (b.lon - a.lon) * r;
+  const h = Math.sin(dl / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dn / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+};
 const all = [...(ab || []), ...(bc || [])];
 // Learn which BA codes belong to which brand, so "0Z41" alone still resolves to Ensign.
 const codeBrand = new Map();
@@ -208,6 +213,15 @@ for (const e of all) {
 const rigs = [...byRig.entries()].map(([key, evs]) => {
   evs.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const { brand: name, contractorBaId, ...cur } = evs[0];
+  // Surface location not published yet (bottom-hole LSD only)? A rig drilling a pad reports each
+  // well, so if its last well with a known surface LSD was recent and close to this bottom-hole,
+  // the rig is on that same pad. Horizontal wells reach 2-4 km from their pad.
+  if (cur.acc === 'bottomhole' && cur.lat != null) {
+    const pad = evs.slice(1).find((e) => e.acc === 'surface' && e.lat != null);
+    if (pad && kmBetween(cur, pad) < 4 && (new Date(cur.date) - new Date(pad.date)) / 864e5 <= 21) {
+      Object.assign(cur, { lat: pad.lat, lon: pad.lon, loc: pad.loc, acc: 'pad', padWell: pad.well, bottomHoleLoc: cur.loc });
+    }
+  }
   return {
     id: key, name: `${name} ${cur.rig}`, ...cur, contractor: name, contractorFull: cur.contractor,
     history: uniqueEvents(evs.slice(1)).filter((h) => !sameEvent(h, evs[0])).slice(0, 9)

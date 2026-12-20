@@ -121,14 +121,18 @@ function continuation(g, pv, cur) {
   const inB = bearing(P(g, pv), P(g, cur));
   const inWay = g.ways[edge(g, pv, cur)?.way];
   const inName = inWay ? wayLabel(inWay) : '';
-  let best = null, bestScore = Infinity;
+  let best = null, bestScore = Infinity, gentle = null, ga = Infinity, ga2 = Infinity;
   for (const e of opts) {
     const a = Math.abs(turnOf(inB, headingOut(g, cur, e.to)));
+    if (a < ga) { ga2 = ga; ga = a; gentle = e; } else if (a < ga2) ga2 = a;
     const same = inName && wayLabel(g.ways[e.way]) === inName;
     if (a > (same ? 75 : 50)) continue;
     const s = a - (same ? 40 : 0);
     if (s < bestScore) { bestScore = s; best = e; }
   }
+  // A Y on an unnamed lease road (one branch 53° left, the other 67° right): no branch is
+  // straight, but the road goes on. Keep to the clearly gentler branch.
+  if (!best && !inName && ga <= 70 && ga2 - ga >= 10) return gentle;
   return best;
 }
 

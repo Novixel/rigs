@@ -32,6 +32,9 @@ export function cleanSite(s) {
     loc: str(s.loc, LIMITS.loc),
     notes: str(s.notes, LIMITS.notes),
     rigId: str(s.rigId, 40) || null,
+    rigWell: str(s.rigWell, 60),
+    rigDate: str(s.rigDate, 30),
+    movedSeen: str(s.movedSeen, 30),
     route: {
       start: str(s.route?.start, LIMITS.start),
       steps: steps.map((p) => {

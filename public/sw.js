@@ -1,11 +1,12 @@
 // Offline support: the app shell and LSD grid work with no signal; rig data (the live API or the
 // published file) and the alias list are network-first, so they're fresh when possible and the
-// last copy works with no signal; visited map tiles are kept for the field. Saved sites and
+// last copy works with no signal; visited map tiles are kept for the field, and routes saved
+// for offline keep their tiles in their own cache (offline.js). Saved sites and
 // routes live in localStorage and never need the network.
-const VERSION = 'v5';
-const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles'; // prefixed: novixel.ca is shared with other apps
-const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'fresh.js', 'aliases.js', 'manifest.webmanifest',
-  'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'icons/icon.svg', 'icons/icon-192.png',
+const VERSION = 'v6';
+const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles-2', SAVED = 'rigs-saved-tiles'; // prefixed: novixel.ca is shared with other apps
+const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'fresh.js', 'aliases.js', 'abroads.js', 'alerts.js', 'offline.js', 'manifest.webmanifest',
+  'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/markercluster/leaflet.markercluster.js', 'vendor/markercluster/MarkerCluster.css', 'icons/icon.svg', 'icons/icon-192.png',
   'data/dls-townships.json'];
 const MAX_TILES = 1500;
 
@@ -14,7 +15,8 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k.startsWith('rigs-shell-') && k !== SHELL) await caches.delete(k);
+    // old shells; and the first tile cache, which held no-CORS copies the map can't use any more
+    for (const k of await caches.keys()) if ((k.startsWith('rigs-shell-') && k !== SHELL) || k === 'rigs-tiles') await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -51,13 +53,16 @@ async function staleWhileRevalidate(req, name) {
   return hit || (await net) || Response.error();
 }
 async function tile(req) {
+  // routes saved for offline first (never trimmed), then tiles seen while scrolling
+  const saved = await (await caches.open(SAVED)).match(req.url);
+  if (saved) return saved;
   const c = await caches.open(TILES);
-  const hit = await c.match(req);
+  const hit = await c.match(req.url);
   if (hit) return hit;
   try {
     const res = await fetch(req);
     if (res.ok || res.type === 'opaque') {
-      await c.put(req, res.clone());
+      await c.put(req.url, res.clone());
       trim(c);
     }
     return res;

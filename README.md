@@ -40,6 +40,23 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 - **Phone first**: built for 360–430 px screens and one hand. The Navigate button stays at the bottom of the panel, tap targets
   are at least 44 px, inputs are 16 px (no iOS zoom), and while the keyboard is up the results sit between the search box and
   the keyboard; it closes on Enter or as soon as you touch the results or the map. Rig data over 2 days old is flagged in amber.
+- **Your rig moved**: a site saved from a rig remembers which well the rig was on. When the rig reports a new well, the app
+  says so: a toast, "1 moved" on My sites, and a note on the site with **Show the new spot** / **Got it**.
+- **Save route for offline**: on a site with pins, saves the street map along the route into its own cache, so the map draws
+  with no signal. That's zoom 11–15, plus zoom 16 at each turn and the site, at most 700 tiles, along with the Alberta grid.
+  Satellite is not pre-fetched: Esri's terms don't allow offline saving outside ArcGIS, and OpenStreetMap's tile policy rules
+  out bulk downloads at zoom 17+.
+- **Alberta lease roads**: the **Lease rds** layer draws the Government of Alberta's access and facility roads. That map has far
+  more lease and resource roads than OpenStreetMap (Gold Ck Rd: ~90 km vs 2 km). When 🧭 can't fit a route in Alberta on
+  OpenStreetMap alone, it adds those roads and keeps the better result. Roads OSM already has are skipped, but their Alberta
+  names are kept (`public/abroads.js`).
+- **Clusters**: crowded rigs show as one numbered bubble (Leaflet.markercluster) until zoom 10, where names appear.
+- **Link previews**: on the GoToRig server, Share sends `/r/<rig>` and `/s/?t=…#share=…` links, which show a preview card in
+  chats and then open the app. A site's notes and route stay in the `#share=` part, which browsers never send to a server.
+- **Crew corrections**: "📍 Rig is somewhere else?" (tap the real spot on the map) and "🗣 Teach a road nickname" (in the route
+  editor). Corrections are stored as pending and change nothing until someone approves them with `npm run review` (see below).
+  There's no account and no IP is stored. A hidden field, a daily limit and Cloudflare Turnstile keep bots out. Turnstile
+  runs only when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` are set.
 - **Refresh data**: fetches the newest published `rigs.json` and app version. Browsers can't fetch the regulators' files directly
   (no CORS), so new data appears after the next publish.
 
@@ -52,13 +69,23 @@ public/            static site (no framework, no build step)
   search.js        rig search: aliases, typo tolerance, ranking
   sites.js         My sites: storage, share links, directions parsing, Google waypoints and legs
   follow.js        directions -> pins: road graph from OpenStreetMap, beam search over the steps
+  abroads.js       Alberta access roads: overlay, fetch, merge into the OSM road set
+  alerts.js        "your rig moved" for saved sites
+  offline.js       map tiles along a route, saved for offline
+  fresh.js         freshness score and "probably moved"
+  aliases.js       road, rig and operator nicknames (built-in + from the server)
+  vendor/          Leaflet 1.9.4, Leaflet.markercluster 1.5.3 (both MIT)
   data/rigs.json           built by scripts/build-data.mjs
   data/dls-townships.json  built by scripts/build-grid.mjs
+server/            GoToRig server (Node + Postgres): static files, /api/*, link previews
+  index.mjs  db.mjs  ingest.mjs (4x a day)  suggest.mjs  review.mjs
 scripts/
   build-data.mjs   AER ST49 + ST1, BCER rig list + well layer  →  rigs.json   (~15 s)
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
 test/geo.test.mjs       checks the converters against official government coordinates
 test/features.test.mjs  search ranking, directions parsing, share links, site storage
+test/server.test.mjs    freshness, aliases, the server with no database (fallbacks, previews, limits)
+test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
 test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
                         south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```
@@ -67,15 +94,38 @@ Data sources, formats and accuracy numbers are in [docs/RESEARCH.md](docs/RESEAR
 
 ## Run locally
 
-Needs Node 20+. There are no dependencies to install.
+Needs Node 20+.
 
 ```sh
-npm run data     # fetch today's rig activity
-npm start        # http://localhost:8080
-npm test         # converter accuracy tests
+npm install
+npm run data     # fetch today's rig activity into public/data/rigs.json
+npm start        # http://localhost:8080 (with no DATABASE_URL it serves the bundled rigs.json)
+npm test         # all tests, no network needed
 ```
 
-## Deploy (free)
+## GoToRig on Railway
+
+Live at **https://gotorig.ca** (also https://gotorig.up.railway.app). Railway project `gotorig`:
+
+- **web**: runs `npm start` (`server/index.mjs`), with health check `/api/health?boot=1`. The build runs `npm test`, so a
+  failing test stops the deploy and the old version keeps running.
+- **ingest**: runs `npm run ingest` on cron `15 1,8,13,17 * * *` (UTC). It loads AER ST49 + ST1 and BCER into Postgres.
+- **Postgres**, with Railway's scheduled backups.
+- `/api/health` answers 503 when the last two updates failed, or nothing good has come in for 18 hours. A Railway monitor
+  alerts on that.
+
+Deploys come from GitHub: push to the branch Railway follows and it builds.
+
+To review crew corrections from your computer, use the Postgres public URL (Railway → Postgres → Variables →
+`DATABASE_PUBLIC_URL`):
+
+```sh
+DATABASE_URL=… npm run review                 # what's waiting
+DATABASE_URL=… npm run review -- approve 12   # use it
+DATABASE_URL=… npm run review -- reject 12
+```
+
+## The old static copy (GitHub Pages)
 
 Live at **https://novixel.ca/rigs/**: GitHub repo `Novixel/rigs`, served as a GitHub Pages project site under
 the `novixel.github.io` custom domain. All paths in the app are relative, so it works from any subfolder.

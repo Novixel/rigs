@@ -69,6 +69,19 @@ try {
   check('server: no path tricks', (await fetch(`${base}/..%2fpackage.json`)).status === 404 && (await fetch(`${base}/%2e%2e/server/db.mjs`)).status === 404);
   check('server: unknown API path is a 404', (await fetch(`${base}/api/nope`)).status === 404);
   check('server: only GET/HEAD', (await fetch(`${base}/api/rigs`, { method: 'POST' })).status === 405);
+  const one = rigs.rigs.find((r) => r.loc);
+  const prev = await fetch(`${base}/r/${encodeURIComponent(one.id)}`);
+  const ph = await prev.text();
+  check('server: /r/<rig> is a link preview that opens the rig', prev.ok && ph.includes(`og:title" content="${one.name}`) && ph.includes(`#rig=${encodeURIComponent(one.id)}`) && /og:description" content="[^"]*\d+ d ago/.test(ph), ph.slice(0, 400));
+  check('server: unknown rig preview still opens the app', /Rig not found/.test(await (await fetch(`${base}/r/NOPE-1`)).text()));
+  const sh = await (await fetch(`${base}/s/?t=${encodeURIComponent('<script>x</script> Pad 7')}&l=7-22-68-6%20W6`)).text();
+  check('server: /s/ site preview, escaped, keeps #share for the app', sh.includes('&lt;script&gt;x&lt;/script&gt; Pad 7') && !sh.includes('<script>x') && sh.includes("startsWith('#share=')"));
+  const cfg = await (await fetch(`${base}/api/config`)).json();
+  check('server: /api/config (no Turnstile key, no corrections without a database)', cfg.turnstileSiteKey === null && cfg.corrections === false);
+  const post = (body, ct = 'application/json') => fetch(`${base}/api/suggestions`, { method: 'POST', headers: { 'content-type': ct }, body });
+  check('server: corrections need the database', (await post(JSON.stringify({ kind: 'road-name', alias: 'a', canonical: 'b' }))).status === 503);
+  check('server: POST only on /api/suggestions', (await fetch(`${base}/api/aliases`, { method: 'POST' })).status === 405);
+  check('server: deploy health check (?boot) always answers', (await fetch(`${base}/api/health?boot=1`)).status === 200);
   check('server: sw.js and fresh.js served as JS', /javascript/.test((await fetch(`${base}/sw.js`)).headers.get('content-type')) && (await fetch(`${base}/fresh.js`)).ok);
 } catch (e) {
   check('server responded', false, e.message + '\n' + out);

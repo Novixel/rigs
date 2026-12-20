@@ -2,14 +2,20 @@
 //   GET /api/rigs      current rigs from Postgres, each with { fresh: { score, level, probablyMoved, reason } };
 //                      falls back to the bundled public/data/rigs.json when the database has nothing
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
-//   GET /api/health    { ok, db, rigs, lastRun }
-// No accounts, no tracking: saved sites and routes stay on the phone.
+//   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
+//   GET /api/config    { turnstileSiteKey } for the correction form
+//   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
+//   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
+//   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
+// No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb } from './db.mjs';
+import { createHash } from 'node:crypto';
+import { cleanSuggestion, text } from './suggest.mjs';
+import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion } from './db.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
@@ -86,22 +92,109 @@ async function api(req, res, path) {
     if (dbReady) { try { list = await activeAliases(); } catch (e) { console.error('aliases:', e.message); } }
     return json(req, res, 200, { aliases: list || DEFAULT_ALIASES, live: !!list });
   }
+  if (path === '/api/health' && req.url.includes('boot')) return json(req, res, 200, { ok: true, db: dbReady });
   if (path === '/api/health') {
     let runs = [];
     if (dbReady) { try { runs = await lastRuns(3); } catch { /* reported as db: false below */ } }
     const last = runs.find((r) => r.ok);
-    return json(req, res, 200, { ok: true, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
+    // Unhealthy (503) when the last two updates failed, or nothing good for 18 hours: a monitor alerts on that.
+    const failing = runs.length >= 2 && !runs[0].ok && !runs[1].ok && runs[0].finished_at;
+    const stale = dbReady && (!last || Date.now() - new Date(last.finished_at).getTime() > 18 * 3600e3) && process.uptime() > 900;
+    const healthy = !dbReady || (!failing && !stale);
+    return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
   }
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady });
   return json(req, res, 404, { error: 'not found' });
 }
 
-// ------------------------------------------------------------------ server
+// ------------------------------------------------------------------ crew corrections
+// Kept small and checked by hand before anything is used (server/review.mjs). Abuse limits:
+// a hidden honeypot field, 6 a day per address (counted in memory by a salted hash, never
+// stored), and Cloudflare Turnstile when TURNSTILE_SECRET is set.
+const SALT = Math.random().toString(36);
+const recent = new Map();   // hash -> [times]
+function limited(req) {
+  const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const k = createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
+  const now = Date.now(), list = (recent.get(k) || []).filter((t) => now - t < 864e5);
+  if (recent.size > 5000) recent.clear();
+  if (list.length >= 6) return true;
+  list.push(now); recent.set(k, list);
+  return false;
+}
+async function readJson(req, max = 4096) {
+  let size = 0; const chunks = [];
+  for await (const c of req) { size += c.length; if (size > max) throw Object.assign(new Error('too big'), { status: 413 }); chunks.push(c); }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('bad json'), { status: 400 }); }
+}
+async function turnstileOk(token, req) {
+  const secret = process.env.TURNSTILE_SECRET;
+  if (!secret) return true;
+  if (typeof token !== 'string' || !token) return false;
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST',
+      body: new URLSearchParams({ secret, response: token, remoteip: String(req.headers['cf-connecting-ip'] || '') }), signal: AbortSignal.timeout(8000) });
+    return (await r.json()).success === true;
+  } catch { return false; }
+}
+async function suggestion(req, res) {
+  if (!dbReady) return json(req, res, 503, { error: 'Corrections are not available right now.' });
+  const ct = req.headers['content-type'] || '';
+  if (!/application\/json/.test(ct)) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  if (b.website) return json(req, res, 200, { ok: true });   // honeypot: quietly ignore bots
+  if (limited(req)) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+  if (!(await turnstileOk(b.turnstile, req))) return json(req, res, 403, { error: 'Please complete the check and try again.' });
+  const { x, error } = cleanSuggestion(b);
+  if (error) return json(req, res, 400, { error });
+  const id = await addSuggestion(x);
+  return json(req, res, 201, { ok: true, id });
+}
+
+// ------------------------------------------------------------------ link previews
+const attr = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function origin(req) {
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'gotorig.ca').split(',')[0].trim();
+  return `https://${/^[a-z0-9.:-]+$/i.test(host) ? host : 'gotorig.ca'}`;
+}
+function previewPage(req, res, { title, desc, hash }) {
+  const o = origin(req);
+  const target = `/${hash}`;
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${attr(title)} · GoToRig</title>
+<meta name="description" content="${attr(desc)}">
+<meta property="og:site_name" content="GoToRig"><meta property="og:type" content="website">
+<meta property="og:title" content="${attr(title)}"><meta property="og:description" content="${attr(desc)}">
+<meta property="og:image" content="${o}/icons/icon-512.png"><meta name="twitter:card" content="summary">
+<meta http-equiv="refresh" content="0;url=${attr(target)}">
+<script>location.replace(${JSON.stringify(target).replace(/</g, '\\u003c')} + (location.hash.startsWith('#share=') ? location.hash : ''))</script>
+</head><body style="background:#0f1115;color:#eef0f4;font:16px system-ui;padding:24px">
+<p><a style="color:#ff7a1a" href="${attr(target)}">Open ${attr(title)} in GoToRig</a></p></body></html>`;
+  send(req, res, 200, html, TYPES['.html'], { 'Cache-Control': 'public, max-age=300' });
+}
+async function rigPreview(req, res, id) {
+  const data = JSON.parse(await rigsPayload());
+  const r = data.rigs.find((x) => x.id === id);
+  if (!r) return previewPage(req, res, { title: 'Rig not found', desc: 'Find a rig in Alberta or BC on GoToRig.', hash: '' });
+  const op = String(r.operator || '').replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim();
+  const desc = [r.loc, `${r.activity}, ${r.fresh?.ageDays ?? '?'} d ago`, r.fresh?.probablyMoved ? 'probably moved since' : ''].filter(Boolean).join(' · ');
+  previewPage(req, res, { title: `${r.name}${op ? ' · ' + op : ''}`, desc, hash: `#rig=${encodeURIComponent(r.id)}` });
+}
 const server = createServer(async (req, res) => {
   try {
+    let path, url;
+    try { url = new URL(req.url, 'http://x'); path = decodeURIComponent(url.pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
+    if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
-    let path;
-    try { path = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
     if (path.startsWith('/api/')) return await api(req, res, path);
+    const rig = path.match(/^\/r\/([A-Za-z0-9._-]{1,40})\/?$/);
+    if (rig) return await rigPreview(req, res, rig[1]);
+    if (path === '/s' || path === '/s/') {
+      const t = text(url.searchParams.get('t'), 80) || 'Shared site', l = text(url.searchParams.get('l'), 80);
+      return previewPage(req, res, { title: t, desc: l ? `${l} · location, notes and route` : 'Location, notes and route', hash: '' });
+    }
     return await serveStatic(req, res, path);
   } catch (e) {
     console.error(req.url, e);

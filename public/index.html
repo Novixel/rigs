@@ -14,6 +14,7 @@
   <link rel="preload" href="data/rigs.json" as="fetch" crossorigin>
   <link rel="preload" href="data/dls-townships.json" as="fetch" crossorigin>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -34,6 +35,7 @@
     <button type="button" data-base="street" class="on">Map</button>
     <button type="button" data-base="sat">Satellite</button>
     <button type="button" id="grid-toggle" class="on" title="Alberta township grid">Grid</button>
+    <button type="button" id="roads-toggle" title="Alberta lease and access roads (Government of Alberta)">Lease rds</button>
   </div>
 
   <section id="sheet" class="sheet" aria-live="polite">
@@ -45,6 +47,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/markercluster/leaflet.markercluster.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

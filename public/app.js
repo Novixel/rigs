@@ -7,9 +7,12 @@ import {
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
   directionsWarnings, parseLandmark,
 } from './sites.js';
-import { buildGraph, followDirections, fetchRoads, findStart } from './follow.js';
+import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
+import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
+import { rigMoves, rigMove, rigStamp } from './alerts.js';
+import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -24,14 +27,14 @@ const map = L.map('map', { zoomControl: false, preferCanvas: true, worldCopyJump
   .setView([54.3, -116.5], 6);
 const bases = {
   street: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19, crossOrigin: 'anonymous', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
   }),
   sat: L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19, maxNativeZoom: 18, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics',
+      maxZoom: 19, maxNativeZoom: 18, crossOrigin: 'anonymous', attribution: 'Imagery © Esri, Maxar, Earthstar Geographics',
     }),
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
-      maxZoom: 19, maxNativeZoom: 18, opacity: 0.85,
+      maxZoom: 19, maxNativeZoom: 18, opacity: 0.85, crossOrigin: 'anonymous',
     }),
   ]),
 };
@@ -39,17 +42,31 @@ let base = bases.street.addTo(map);
 
 // Alberta Township System grid, drawn by the Government of Alberta's public map service.
 const ATS = 'https://geospatial.alberta.ca/titan/rest/services/base/alberta_township_system/MapServer';
-const AtsLayer = L.TileLayer.extend({
+// An ArcGIS map service drawn as map tiles (each tile is one export of that square).
+const ExportLayer = L.TileLayer.extend({
   getTileUrl(c) {
     const span = 40075016.68557849 / 2 ** c.z, o = 20037508.342789244;
     const x0 = -o + c.x * span, y1 = o - c.y * span, px = 256 * Math.min(2, Math.ceil(devicePixelRatio || 1));
-    return `${ATS}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true&f=image`;
+    return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}&f=image`;
   },
 });
-const grid = new AtsLayer('', { minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' }).addTo(map);
+const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' }).addTo(map);
+// Alberta's access and facility roads: the lease roads OpenStreetMap is missing. Alberta only (the service is provincial).
+const leaseRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
+  attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
 map.attributionControl.setPrefix(false);
 
-const rigLayer = L.layerGroup().addTo(map);
+// Rigs far apart stay single dots; a crowd of them (Grande Prairie, Drayton Valley) becomes one
+// numbered bubble until you zoom in. Labels show from zoom 10, where clustering stops.
+const rigLayer = (L.markerClusterGroup ? L.markerClusterGroup({
+  disableClusteringAtZoom: 10, maxClusterRadius: 45, showCoverageOnHover: false, spiderfyOnMaxZoom: false,
+  iconCreateFunction(c) {
+    const kids = c.getAllChildMarkers(), n = kids.length;
+    const best = ['fresh', 'recent', 'stale'].find((f) => kids.some((m) => m.options.fresh === f)) || 'stale';
+    const size = n < 10 ? 34 : n < 50 ? 40 : 46;
+    return L.divIcon({ html: `<span>${n}</span>`, className: `rig-cluster ${best}`, iconSize: [size, size] });
+  },
+}) : L.layerGroup()).addTo(map);
 const sitesLayer = L.layerGroup().addTo(map);
 const focusLayer = L.layerGroup().addTo(map);
 const meLayer = L.layerGroup().addTo(map);
@@ -66,12 +83,19 @@ $('#grid-toggle').addEventListener('click', (e) => {
   on ? grid.addTo(map) : map.removeLayer(grid);
   e.currentTarget.classList.toggle('on', on);
 });
+$('#roads-toggle').addEventListener('click', (e) => {
+  const on = !map.hasLayer(leaseRoads);
+  on ? leaseRoads.addTo(map) : map.removeLayer(leaseRoads);
+  e.currentTarget.classList.toggle('on', on);
+  localStorage.setItem('rigs-roads', on ? '1' : '');
+  if (on && map.getZoom() < 10) toast('Lease roads show from closer in. Zoom in on an area.', 3000);
+});
+if (localStorage.getItem('rigs-roads')) $('#roads-toggle').click();
 if (localStorage.getItem('rigs-base') === 'sat') document.querySelector('[data-base="sat"]').click();
 
 // ================================================================== helpers
 const ageDays = (d) => (Date.now() - new Date(d).getTime()) / 864e5;
 const freshness = (d) => { const a = ageDays(d); return a <= 3 ? 'fresh' : a <= 10 ? 'recent' : 'stale'; };
-const COLORS = { fresh: '#36d07c', recent: '#f5b83d', stale: '#7d8696' };
 function ago(d) {
   const a = ageDays(d);
   if (a < 1 / 24) return 'just now';
@@ -125,7 +149,10 @@ async function fetchRigs(opts = {}) {
   for (const url of ['api/rigs', 'data/rigs.json']) {
     try {
       const r = await fetch(url, opts);
-      if (r.ok && /json/.test(r.headers.get('content-type') || '')) { const d = await r.json(); if (Array.isArray(d.rigs)) return d; }
+      if (r.ok && /json/.test(r.headers.get('content-type') || '')) {
+        const d = await r.json();
+        if (Array.isArray(d.rigs)) { if (url === 'api/rigs') state.server = true; return d; }
+      }
     } catch { /* try the next one */ }
   }
   throw new Error('no rig data');
@@ -143,6 +170,18 @@ async function loadData() {
   if (rigs) applyRigs(rigs);
   drawRigs();
   route();
+  announceMoves();
+  if (state.server) fetch('api/config').then((r) => r.json()).then((c) => { state.config = c; }).catch(() => {});
+}
+// Once per data update: tell the crew when a rig they saved has gone to a new well.
+let announced = '';
+function announceMoves() {
+  const moves = rigMoves(state.sites, state.byId);
+  const key = moves.map((m) => m.site.id + m.rig.date).join();
+  if (!moves.length || key === announced) return;
+  announced = key;
+  toast(moves.length === 1 ? `${moves[0].rig.name} has moved to a new well (${moves[0].rig.loc || 'new spot'}). Open My sites to see it.`
+    : `${moves.length} of your saved rigs have moved. Open My sites to see them.`, 7000);
 }
 // Back online, or back to the app after a while: get the newest data without being asked.
 let lastSync = Date.now();
@@ -157,6 +196,7 @@ async function quietSync() {
       applyRigs(data); drawRigs();
       if (state.view.type === 'list' && document.activeElement !== q) render();
       toast(`Rig data updated (${ago(data.generated)})`);
+      setTimeout(announceMoves, 2600);
     }
   } catch { /* still offline */ }
 }
@@ -190,16 +230,17 @@ let shown = null;               // rigs currently drawn (null = all visible)
 function drawRigs(list = shown) {
   shown = list;
   rigLayer.clearLayers();
-  const labels = map.getZoom() >= 10;
+  const labels = map.getZoom() >= 10, markers = [];
   for (const r of list || visibleRigs()) {
     const f = freshness(r.date);
-    const m = L.circleMarker([r.lat, r.lon], {
-      radius: 8, weight: 2.5, color: '#0f1115', fillColor: COLORS[f], fillOpacity: 1, bubblingMouseEvents: false,
+    const m = L.marker([r.lat, r.lon], {
+      icon: L.divIcon({ className: `rig-pin ${f}`, html: '<span></span>', iconSize: [28, 28] }), fresh: f, keyboard: false,
     }).on('click', () => go({ type: 'rig', id: r.id }));
     if (labels) m.bindTooltip(esc(r.name), { permanent: true, direction: 'right', offset: [8, 0], className: 'rig-label' });
     else m.bindTooltip(esc(r.name), { direction: 'top', className: 'rig-label' });
-    rigLayer.addLayer(m);
+    markers.push(m);
   }
+  rigLayer.addLayers ? rigLayer.addLayers(markers) : markers.forEach((m) => rigLayer.addLayer(m));
 }
 let lastLabelState = false;
 map.on('zoomend', () => { const l = map.getZoom() >= 10; if (l !== lastLabelState) { lastLabelState = l; drawRigs(); drawSites(); } });
@@ -294,6 +335,13 @@ function startPick(site, i) {
   bar.hidden = false;
   setSheet('mini');
 }
+function startRigPick(r) {
+  state.pick = { kind: 'rig', id: r.id };
+  const bar = $('#pickbar');
+  bar.querySelector('span').textContent = `Tap the map where ${r.name} really is (switch to Satellite to see the lease)`;
+  bar.hidden = false;
+  setSheet('mini');
+}
 function endPick() { state.pick = null; $('#pickbar').hidden = true; setSheet(''); }
 $('#pickbar button').addEventListener('click', () => { endPick(); render(); });
 
@@ -365,7 +413,7 @@ function renderList() {
   }
   if (!text) {
     html += `<div class="toprow">
-      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}</button>
+      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
       <button class="btn small" data-refresh>↻ Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
@@ -375,7 +423,7 @@ function renderList() {
   if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
   html += '<ul class="list">' + hits.slice(0, 150).map(rigItem).join('') + '</ul>';
   if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
-  html += footer();
+  html += footer({ card: true });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
@@ -415,9 +463,15 @@ function actionButtons(p, label) {
     : '<button class="btn save" data-save>☆ Save as my site</button>'}
   </div>`;
 }
+// On GoToRig's own server, share /r/<rig> so the chat shows a preview card; elsewhere the plain link.
+function shareUrl() {
+  const v = state.view;
+  if (state.server && v.type === 'rig') return `${location.origin}/r/${encodeURIComponent(v.id)}`;
+  return location.href;
+}
 function bindActions(title, saveFields) {
   on('[data-copy]', 'click', (b) => copyText(b.dataset.copy));
-  on('[data-share]', 'click', () => shareLink(title, location.href));
+  on('[data-share]', 'click', () => shareLink(title, shareUrl()));
   on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
   on('[data-open-site]', 'click', (b) => go({ type: 'site', id: b.dataset.openSite }));
   on('[data-save]', 'click', () => {
@@ -427,6 +481,53 @@ function bindActions(title, saveFields) {
   });
 }
 
+// ---------------------------------------------------------------- crew corrections
+// Sent to GoToRig for a person to check before anything changes (server/review.mjs). No account,
+// no name; a hidden field and Cloudflare's check (when set up) keep bots out.
+let turnstileLoad = null;
+function loadTurnstile() {
+  turnstileLoad ||= new Promise((ok, no) => {
+    const el = Object.assign(document.createElement('script'), { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', async: true });
+    el.onload = () => ok(globalThis.turnstile); el.onerror = no;
+    document.head.append(el);
+  });
+  return turnstileLoad;
+}
+async function botCheck(box) {
+  const key = state.config?.turnstileSiteKey;
+  if (!key || !box) return null;
+  try { const t = await loadTurnstile(); return t.render(box, { sitekey: key, size: 'flexible', theme: 'dark' }); } catch { return null; }
+}
+const correctionForm = (inner, send = 'Send to GoToRig') => `<form class="fix" data-fix>${inner}
+    <input name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="hp">
+    <div class="ts"></div>
+    <div class="actions"><button class="btn primary" type="submit">${send}</button><button class="btn" type="button" data-fix-cancel>Cancel</button></div>
+    <p class="hint">Checked by a person before it changes anything. Nothing about you is sent.</p></form>`;
+async function sendCorrection(form, body, done) {
+  const btn = form.querySelector('[type=submit]');
+  btn.disabled = true; btn.textContent = 'Sending…';
+  try {
+    const id = form.dataset.ts;
+    const r = await fetch('api/suggestions', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, website: form.website.value, turnstile: id != null ? globalThis.turnstile?.getResponse(id) : undefined }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
+    toast('Thanks! Sent for checking.', 3500);
+    done?.();
+  } catch (err) {
+    toast(navigator.onLine ? `Not sent: ${err.message}` : 'No signal. Try again when you have some.', 5000);
+    btn.disabled = false; btn.textContent = 'Try again';
+  }
+}
+async function bindCorrection(onSend, onCancel) {
+  const form = panel().querySelector('[data-fix]');
+  if (!form) return;
+  form.addEventListener('submit', (e) => { e.preventDefault(); onSend(form); });
+  form.querySelector('[data-fix-cancel]').addEventListener('click', onCancel);
+  const id = await botCheck(form.querySelector('.ts'));
+  if (id != null) form.dataset.ts = id;
+}
+
 function renderRig(r) {
   if (!r) return go({ type: 'list' }, { push: false });
   const f = freshness(r.date);
@@ -434,7 +535,9 @@ function renderRig(r) {
   const d = state.me ? distKm(state.me, p) : null;
   const fr = rigFreshness(r);
   const movedNote = fr.probablyMoved ? `<div class="note moved">⚠ Probably moved. ${esc(fr.reason)} Check with the site before you drive.</div>` : '';
-  const accNote = r.acc === 'bottomhole'
+  const accNote = r.acc === 'pad'
+    ? `<div class="note">Surface location for this well isn’t published yet. The rig is most likely on the same pad as its last well (${esc(r.padWell || 'earlier report')}); this well’s bottom-hole is ${esc(r.bottomHoleLoc || 'nearby')}.</div>`
+    : r.acc === 'bottomhole'
     ? '<div class="note">Surface location not published yet. This is the well’s bottom-hole LSD, and the lease can be 1–3 km away. Check the satellite view.</div>' : '';
   const where = describePoint(r.lat, r.lon);
   const alt = r.prov === 'AB' || !where.dls ? '' : `<small>DLS ≈ ${esc(formatDLS(where.dls))}</small>`;
@@ -443,9 +546,12 @@ function renderRig(r) {
     <button class="back" data-back>‹ All rigs</button>
     <h2>${esc(r.name)}</h2>
     <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
-    <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${movedNote}${accNote}
+    <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : r.acc === 'pad' ? 'Pad of its last well' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
+    ${movedNote}${accNote}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
     ${actionButtons(p, r.loc || '')}
+    ${state.server ? (state.view.fix ? correctionForm(`<div class="note">Send this as ${esc(r.name)}’s real spot: <b>${state.view.fix.lat.toFixed(5)}, ${state.view.fix.lon.toFixed(5)}</b></div>
+      <label class="field">Anything to add? (optional)<input name="note" maxlength="300" placeholder="e.g. lease is on the north side of the road"></label>`)
+    : '<div class="actions"><button class="btn" data-fix-rig>📍 Rig is somewhere else?</button></div>') : ''}
     <dl class="facts">
       <dt>Operator</dt><dd>${esc(r.operator)}</dd>
       <dt>Well</dt><dd>${esc(r.well)}</dd>
@@ -464,9 +570,14 @@ function renderRig(r) {
   </div>`;
   bindActions(`${r.name} — ${r.loc}`, {
     name: `${r.name} · ${r.operator ? r.operator.replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim() : r.well}`,
-    lat: r.lat, lon: r.lon, loc: r.loc || '', rigId: r.id,
+    lat: r.lat, lon: r.lon, loc: r.loc || '', ...rigStamp(r),
     notes: `Well: ${r.well}${r.licence ? `\nLicence: ${r.licence}` : ''}${r.wa ? `\nWA: ${r.wa}` : ''}`,
   });
+  on('[data-fix-rig]', 'click', () => startRigPick(r));
+  const fix = state.view.fix;
+  if (fix) L.circleMarker([fix.lat, fix.lon], { radius: 12, color: '#36d07c', weight: 3, fillOpacity: 0.3, interactive: false }).addTo(focusLayer);
+  bindCorrection((form) => sendCorrection(form, { kind: 'rig-location', rigId: r.id, lat: fix.lat, lon: fix.lon, note: form.note.value },
+    () => { delete state.view.fix; render(); }), () => { delete state.view.fix; render(); });
   L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
   const g = r.loc && locate(parseLocation(r.loc) || {});
   if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12, interactive: false }).addTo(focusLayer);
@@ -513,7 +624,7 @@ function renderSites() {
     const d = state.me ? distKm(state.me, s) : null;
     const n = s.route.steps.length;
     return `<li><button class="item" data-site="${esc(s.id)}"><span class="star" aria-hidden="true">★</span>
-        <span class="main"><div class="title">${esc(s.name)}</div>
+        <span class="main"><div class="title">${esc(s.name)}${rigMove(s, state.byId.get(s.rigId)) ? ' <span class="tag">rig moved</span>' : ''}</div>
         <div class="sub">${esc(s.loc || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`)}${n ? ` · route, ${n} step${n === 1 ? '' : 's'}` : ''}${s.notes ? ' · notes' : ''}</div></span>
         <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, s)}` : ''}</span></button></li>`;
   }).join('')}</ul>`
@@ -567,6 +678,7 @@ function renderSite(s, v) {
   const d = state.me ? distKm(state.me, s) : null;
   const ro = shared ? 'readonly' : '';
   const edit = v.edit && !shared;
+  const moved = shared ? null : rigMove(s, state.byId.get(s.rigId));
 
   const routeView = steps.length ? `<ol class="route">
       ${s.route.start ? `<li class="ends"><span class="km">${odo(0)}</span><span class="txt">Start: ${esc(s.route.start)}</span></li>` : ''}
@@ -619,6 +731,8 @@ function renderSite(s, v) {
       <div class="actions"><button class="btn primary" data-keep>★ ${mine ? 'Replace my copy' : 'Save to my sites'}</button></div>` : ''}
     <input class="title-input" data-f="name" value="${esc(s.name)}" maxlength="120" aria-label="Site name" ${ro}>
     <div class="loc">${esc(s.loc || '')}<small>${s.lat.toFixed(5)}, ${s.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, s)} of you` : ''}</small></div>
+    ${moved ? `<div class="note moved">⚠ ${esc(moved.rig.name)} has moved${moved.newWell ? ' to a new well' : ''}: now at ${esc(moved.rig.loc || '')}, ${fmtKm(moved.km)} from this site (${esc(moved.rig.activity || 'reported')} ${ago(moved.rig.date)}).
+      <div class="actions"><button class="btn small" data-rig="${esc(moved.rig.id)}">Show the new spot</button><button class="btn small" data-moved-ok>Got it</button></div></div>` : ''}
     <div class="actions">
       ${pts ? (legs.length === 1
       ? ''
@@ -639,7 +753,13 @@ function renderSite(s, v) {
       ${shared ? '' : `<button class="link" data-edit>${edit ? 'Done' : steps.length ? 'Edit' : 'Add a route'}</button>`}</h3>
     ${review}
     ${edit ? routeEdit : routeView}
-    ${autoBtn ? `<div class="actions">${autoBtn}</div>` : ''}
+    ${autoBtn || pts ? `<div class="actions">${autoBtn}${pts && !shared ? '<button class="btn" data-offline>⬇ Save route for offline</button>' : ''}</div>` : ''}
+    ${edit && state.server ? (v.teach ? correctionForm(`<h3>Teach GoToRig a nickname</h3>
+      <label class="field">What is it?<select name="kind"><option value="road-name">A road</option><option value="rig-alias">A rig or contractor</option><option value="operator-alias">An oil company</option></select></label>
+      <label class="field">What crews call it<input name="alias" maxlength="60" required placeholder="e.g. the Pincher"></label>
+      <label class="field">What the map or sign calls it<input name="canonical" maxlength="80" required placeholder="e.g. Penny Pincher Rd"></label>
+      <label class="field">Area (optional)<input name="region" maxlength="60" placeholder="e.g. Grande Prairie"></label>`, 'Send nickname')
+      : '<div class="actions"><button class="btn" data-teach>🗣 Teach a road nickname</button></div>') : ''}
     ${shared ? '' : '<div class="actions"><button class="btn danger" data-delete>Delete site</button></div>'}
     ${!pts ? navBar(gmapsNav(s)) : legs.length === 1 ? navBar(legs[0].url, `Navigate via my route (${pts} turn${pts === 1 ? '' : 's'})`) : ''}
   </div>`;
@@ -647,7 +767,14 @@ function renderSite(s, v) {
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
   on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
   on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
-  on('[data-share-site]', 'click', () => shareLink(s.name, `${location.origin}${location.pathname}#share=${encodeShare(s)}`, `${s.name}: location, notes and route`));
+  on('[data-moved-ok]', 'click', () => { Object.assign(s, rigStamp(moved.rig), { movedSeen: moved.rig.date }); touch(s); render(); });
+  on('[data-offline]', 'click', (b) => offlineRoute(s, b));
+  on('[data-teach]', 'click', () => { v.teach = true; render(); });
+  if (v.teach) bindCorrection((form) => sendCorrection(form, { kind: form.kind.value, alias: form.alias.value, canonical: form.canonical.value, region: form.region.value },
+    () => { v.teach = false; render(); }), () => { v.teach = false; render(); });
+  on('[data-share-site]', 'click', () => shareLink(s.name, state.server
+    ? `${location.origin}/s/?${new URLSearchParams({ t: s.name.slice(0, 80), l: (s.loc || '').slice(0, 80) })}#share=${encodeShare(s)}`
+    : `${location.origin}${location.pathname}#share=${encodeShare(s)}`, `${s.name}: location, notes and route`));
   on('[data-keep]', 'click', () => {
     const copy = cleanSite({ ...s, updated: Date.now() });
     state.sites = [...state.sites.filter((x) => x.id !== copy.id), copy];
@@ -781,11 +908,26 @@ async function autoPins(s, v, btn) {
       say(`Loading roads… ${sec} s`);
       if (sec === 15) toast('The free road map server is busy. Still trying (it can take a minute)…', 5000);
     }, 1000);
-    const { osm } = await fetchRoads(start, [s.lat, s.lon], odometer(typed).total);
+    const total = odometer(typed).total;
+    // Alberta's own road map has many lease roads OpenStreetMap lacks: load it alongside, use it if OSM alone falls short.
+    const ab = inAlberta(s.lat, s.lon) || inAlberta(...start)
+      ? fetchAbRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
+    const { osm } = await fetchRoads(start, [s.lat, s.lon], total);
     clearInterval(tick);
     say('Following your steps…');
     await new Promise((r) => setTimeout(r, 30));   // let the label paint before the search runs
-    const r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
+    let r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
+    if (!r.ok) {
+      say('Checking Alberta’s lease-road map…');
+      const feats = await ab;
+      if (feats?.length) {
+        await new Promise((ok) => setTimeout(ok, 30));
+        const merged = mergeRoads(osm, abToWays(feats));
+        const r2 = followDirections(buildGraph(merged.osm), typed, start, [s.lat, s.lon]);
+        if (r2.ok) r2.notes = ['Some roads came from Alberta’s access-road map (not on OpenStreetMap).', ...r2.notes];
+        r = betterResult(r, r2);
+      }
+    }
     v.auto = { ok: r.ok, notes: r.notes, line: r.line, alternatives: r.alternatives, placed: r.pins.filter(Boolean).length, pending: r.ok ? null : r };
     if (r.ok) { applyPins(s, r); touch(s); }
     v.fitted = false;
@@ -797,6 +939,29 @@ async function autoPins(s, v, btn) {
     autoBusy = false;
     if (btn.isConnected) { btn.disabled = false; btn.textContent = '🧭 Place pins for me'; }
   }
+}
+
+// ---------------------------------------------------------------- offline route
+const OSM_TILE = ({ z, x, y }) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+async function offlineRoute(s, btn) {
+  if (!navigator.onLine) return toast('You’re offline. Save the route while you have signal.', 4000);
+  if (!globalThis.caches) return toast('This browser can’t keep maps offline.', 4000);
+  const v = state.view;
+  const pins = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
+  const line = v.auto?.line?.length ? v.auto.line : [...pins, [s.lat, s.lon]];
+  const spots = [...pins, [s.lat, s.lon]];
+  const street = routeTiles(line, { spots }).map(OSM_TILE);
+  const ab = spots.some(([la, lo]) => inAlberta(la, lo));
+  const extra = ab ? routeTiles(line, { zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
+    grid.getTileUrl(t), ...(map.hasLayer(leaseRoads) ? [leaseRoads.getTileUrl(t)] : [])]) : [];
+  let urls = [...street, ...extra];
+  if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
+  btn.disabled = true;
+  const r = await saveRouteOffline(urls, { onProgress: (d, n) => { btn.textContent = `Saving map… ${Math.round((100 * d) / n)}%`; } });
+  btn.disabled = false;
+  btn.textContent = '⬇ Save route for offline';
+  toast(r.failed > urls.length / 3 ? `Saved ${r.saved + r.skipped} of ${urls.length} map pieces. Signal is weak: try again where it’s better.`
+    : `Map saved along this route (${r.saved + r.skipped} pieces). It will show with no signal.${spots.length < 3 ? ' Place pins first for a better route.' : ''}`, 5000);
 }
 
 function drawSiteRoute(s, v = {}) {
@@ -857,9 +1022,16 @@ function flyTo(p, z) {
   else map.setView(target, z, { animate: false });
 }
 
-function footer() {
+// GoToRig is hosted on Railway. The card is a plain link with the owner's referral code: no
+// script, no tracking, shown only at the bottom of the rig list.
+const REFERRAL = 'https://railway.com?referralCode=7ZdI2T';
+const hostCard = () => `<a class="hostcard" href="${REFERRAL}" target="_blank" rel="noopener sponsored">
+    <span class="hc-logo" aria-hidden="true">🚂</span>
+    <span class="hc-text"><b>GoToRig runs on Railway</b><small>Building an app of your own? Sign up with our referral link: it helps keep GoToRig free.</small></span>
+    <span class="hc-go" aria-hidden="true">›</span></a>`;
+function footer({ card = false } = {}) {
   const m = state.meta;
-  return `<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  return `${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }
@@ -867,6 +1039,12 @@ function footer() {
 // ================================================================== map tap → what LSD is this? (or set a route point)
 map.on('click', (e) => {
   const { lat, lng } = e.latlng;
+  if (state.pick?.kind === 'rig') {
+    const v = state.view;
+    if (v.type === 'rig' && v.id === state.pick.id) v.fix = { lat, lon: lng };
+    endPick();
+    return render();
+  }
   if (state.pick) {
     const s = siteById(state.pick.id), st = s?.route.steps[state.pick.i];
     if (st) { st.lat = lat; st.lon = lng; st.auto = false; touch(s); toast(`Step ${state.pick.i + 1} point set`); }

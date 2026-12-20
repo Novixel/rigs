@@ -1,0 +1,109 @@
+// Moved-rig alerts, offline route tiles, Alberta access roads, crew corrections.
+import { gunzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import { rigMove, rigMoves, rigStamp, wellKey } from '../public/alerts.js';
+import { routeTiles, saveRouteOffline, MAX_ROUTE_TILES } from '../public/offline.js';
+import { abToWays, mergeRoads, abQueryUrl, inAlberta, betterResult, fetchAbRoads } from '../public/abroads.js';
+import { buildGraph, followDirections, findLandmark, haversine } from '../public/follow.js';
+import { parseDirections, parseLandmark, cleanSite } from '../public/sites.js';
+import { cleanSuggestion } from '../server/suggest.mjs';
+import { aliasFromSuggestion } from '../server/review.mjs';
+
+let failed = 0;
+const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? '  ' + detail : ''}`); if (!ok) failed++; };
+const gz = (n) => JSON.parse(gunzipSync(readFileSync(new URL(`fixtures/${n}.json.gz`, import.meta.url))));
+
+// ------------------------------------------------------------------ rig moved
+const rig = { id: 'ENSIGN-879', name: 'Ensign 879', uwi: '100/07-22-068-06W6/00', date: '2026-12-01T08:00', lat: 54.83, lon: -118.9, loc: '7-22-68-6 W6' };
+const site = cleanSite({ name: 'E879 lease', lat: 54.83, lon: -118.9, ...rigStamp(rig) });
+check('alerts: saved site keeps which well the rig was on', site.rigWell === wellKey(rig) && site.rigDate === rig.date && site.rigId === rig.id);
+check('alerts: same well = no alert', rigMove(site, rig) === null);
+const moved = { ...rig, uwi: '100/10-03-069-06W6/00', date: '2026-12-15T10:00', lat: 54.88, lon: -118.85, loc: '10-3-69-6 W6' };
+const m = rigMove(site, moved);
+check('alerts: new well = alert with distance', m && m.newWell && m.km > 5 && m.km < 8, JSON.stringify(m && { km: m.km }));
+check('alerts: "Got it" silences it', rigMove({ ...site, ...rigStamp(moved), movedSeen: moved.date }, moved) === null);
+check('alerts: an older report never alerts', rigMove(site, { ...moved, date: '2026-11-20T00:00' }) === null);
+const old = cleanSite({ name: 'old save', lat: 54.83, lon: -118.9, rigId: rig.id });
+check('alerts: sites saved before (no well kept): alert only when 2+ km away', rigMove(old, rig) === null && !!rigMove(old, moved));
+check('alerts: list over all sites', rigMoves([site, old, cleanSite({ name: 'x', lat: 55, lon: -118 })], new Map([[rig.id, moved]])).length === 2);
+
+// ------------------------------------------------------------------ offline tiles
+const line = [[55.0238, -118.7596], [54.8456, -118.6908], [54.8288, -118.5442], [54.976, -118.525]];
+const tiles = routeTiles(line, { spots: line.slice(1) });
+const keys = new Set(tiles.map((t) => `${t.z}/${t.x}/${t.y}`));
+check('offline: a 56 km route is a few hundred tiles, under the cap', tiles.length > 150 && tiles.length < MAX_ROUTE_TILES, String(tiles.length));
+check('offline: no duplicates', keys.size === tiles.length);
+check('offline: street map only to zoom 16 (OSM tile policy)', tiles.every((t) => t.z >= 11 && t.z <= 16));
+const z16 = (lat, lon) => `16/${Math.floor(((lon + 180) / 360) * 65536)}/${Math.floor(((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2) * 65536)}`;
+check('offline: the site itself at zoom 16', keys.has(z16(54.976, -118.525)));
+{
+  const store = new Map();
+  const cacheStore = { open: async () => ({ match: async (u) => store.get(u), put: async (u, r) => store.set(u, r) }) };
+  store.set('u1', 'old');
+  let calls = 0;
+  const fetchFn = async (u) => { calls++; return { ok: u !== 'u3' }; };
+  const r = await saveRouteOffline(['u1', 'u2', 'u3', 'u4'], { cacheStore, fetchFn });
+  check('offline: saves new tiles, skips saved ones, counts failures', r.saved === 2 && r.skipped === 1 && r.failed === 1 && calls === 3, JSON.stringify(r));
+}
+
+// ------------------------------------------------------------------ Alberta access roads
+check('ab: query asks the province for roads in the box, as GeoJSON', /access_facility_roads\/MapServer\/0\/query/.test(abQueryUrl([54, -119, 55, -118]))
+  && /geometry=-119\.00000%2C54\.00000%2C-118\.00000%2C55\.00000/.test(abQueryUrl([54, -119, 55, -118])) && /f=geojson/.test(abQueryUrl([54, -119, 55, -118])));
+check('ab: Alberta vs BC', inAlberta(54.9, -118.5) && !inAlberta(56.2, -120.8));
+const feats = [
+  { properties: { NAME: 'Gold Ck Rd', FEATURE_TYPE: 5, HWY_NUMBER: ' ' }, geometry: { type: 'LineString', coordinates: [[-118, 55], [-118, 55.1]] } },
+  { properties: { NAME: '', FEATURE_TYPE: 1 }, geometry: { type: 'LineString', coordinates: [[-118, 55], [-118.1, 55]] } },
+  { properties: { NAME: '', FEATURE_TYPE: 10 }, geometry: { type: 'MultiLineString', coordinates: [[[-118, 55], [-118.01, 55]], [[-118, 55.1], [-118.01, 55.1]]] } },
+];
+const w = abToWays(feats);
+check('ab: road types become OSM-like classes, ferries dropped, multi-lines split', w.length === 3 && w[0].tags.highway === 'unclassified'
+  && w[0].tags.name === 'Gold Ck Rd' && !w[0].tags.ref && w[1].tags.highway === 'service' && w[0].geometry[1].lat === 55.1, JSON.stringify(w.map((x) => x.tags)));
+{
+  // OSM: one road north 0..5 km. Alberta: the same road (named), plus a lease road going east from its middle.
+  const N = (km) => 55 + km / 111.2, E = (km) => -118 + km / (111.32 * Math.cos(55 * Math.PI / 180));
+  const osm = { elements: [{ type: 'way', tags: { highway: 'unclassified' }, geometry: [0, 1, 2, 3, 4, 5].map((k) => ({ lat: N(k), lon: -118 })) }] };
+  const ab = abToWays([
+    { properties: { NAME: 'Bear Ck Rd', FEATURE_TYPE: 5 }, geometry: { type: 'LineString', coordinates: [0, 2.5, 5].map((k) => [-118.00005, N(k)]) } },
+    { properties: { NAME: '', FEATURE_TYPE: 4 }, geometry: { type: 'LineString', coordinates: [[E(0.01), N(2.5)], [E(1), N(2.5)], [E(2), N(2.52)]] } },
+  ]);
+  const r = mergeRoads(osm, ab);
+  check('ab merge: a road OSM has is not added twice, but its name is kept', r.named === 1 && r.osm.elements[0].tags.alt_name === 'Bear Ck Rd' && r.added === 1, JSON.stringify({ named: r.named, added: r.added }));
+  check('ab merge: the input is not changed', !osm.elements[0].tags.alt_name && osm.elements[0].geometry.length === 6);
+  const g = buildGraph(r.osm);
+  const res = followDirections(g, parseDirections('north on Bear Ck Rd 2.5 km. right 2 km'), [N(0), -118], [N(2.52), E(2)]);
+  check('ab merge: the new lease road joins the mapped road and can be followed', res.ok && res.endGap < 0.15 && res.pins[1] && Math.abs(res.pins[1].lat - N(2.5)) < 0.002, JSON.stringify({ ok: res.ok, gap: res.endGap, notes: res.notes }));
+}
+{
+  const SITE = [54.97596, -118.52492];
+  const circle = findLandmark(gz('landmark-hwy40-roundabouts'), parseLandmark('hwy 40 traffic circle'), SITE);
+  const EXCAL = parseDirections('From the highway 40 traffic circle travel 22.5km. Left onto Canfor for 11.6km. Left onto Gold rd for 19km. Continue straight on 11-15 access for 3km into');
+  const osm = gz('roads-gp-excalibur');
+  const plain = followDirections(buildGraph(osm), EXCAL, circle, SITE);
+  const merged = mergeRoads(osm, abToWays(gz('ab-roads-gp-excalibur').features));
+  const withAb = followDirections(buildGraph(merged.osm), EXCAL, circle, SITE);
+  check('ab: Excalibur, Alberta adds thousands of lease-road pieces', merged.added > 3000, String(merged.added));
+  check('ab: Excalibur gets much closer with Alberta roads, same first 3 pins', withAb.endGap < plain.endGap / 2 && withAb.pins.slice(0, 3).every((p, i) => p && haversine([p.lat, p.lon], [plain.pins[i].lat, plain.pins[i].lon]) < 0.3),
+    `${plain.endGap} -> ${withAb.endGap}`);
+  check('ab: better of two results is kept', betterResult(plain, withAb) === withAb && betterResult({ ok: true, pins: [1] }, withAb).ok);
+}
+{
+  let n = 0;
+  const pages = await fetchAbRoads([54, -119, 55, -118], { fetchFn: async () => ({ ok: true, json: async () => ({ features: Array(n++ < 2 ? 2000 : 5).fill({}) }) }) });
+  check('ab: pages through big areas', pages.length === 4005 && n === 3);
+}
+
+// ------------------------------------------------------------------ crew corrections
+check('corrections: a rig spot needs the rig and a point in AB/BC', !!cleanSuggestion({ kind: 'rig-location', rigId: 'ENSIGN-879', lat: 54.9, lon: -118.9 }).x
+  && !!cleanSuggestion({ kind: 'rig-location', rigId: 'X', lat: 40, lon: -118 }).error && !!cleanSuggestion({ kind: 'rig-location', lat: 54, lon: -118 }).error);
+check('corrections: a nickname needs both names', !!cleanSuggestion({ kind: 'road-name', alias: 'the Pincher' }).error
+  && cleanSuggestion({ kind: 'road-name', alias: ' the Pincher ', canonical: 'Penny Pincher\u0000Rd' }).x.canonical === 'Penny Pincher Rd');
+check('corrections: unknown kinds and long text', !!cleanSuggestion({ kind: 'drop table' }).error && cleanSuggestion({ kind: 'road-name', alias: 'a'.repeat(500), canonical: 'b' }).x.alias.length === 60);
+check('review: approved nicknames become aliases (crew, lower confidence)', (() => {
+  const a = aliasFromSuggestion({ id: 7, kind: 'road-name', alias: 'the Pincher', canonical: 'Penny Pincher', region: 'Grande Prairie' });
+  const b = aliasFromSuggestion({ id: 8, kind: 'rig-alias', alias: 'H', canonical: 'Horizon', region: null });
+  return a.kind === 'road' && a.match === 'name' && a.confidence < 0.9 && a.source === 'crew #7' && b.match === 'letter-prefix' && b.region === ''
+    && aliasFromSuggestion({ kind: 'rig-location' }) === null;
+})());
+
+console.log(failed ? `\n${failed} FAILED` : '\nall passed');
+process.exit(failed ? 1 : 0);

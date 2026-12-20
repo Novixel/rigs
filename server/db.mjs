@@ -62,6 +62,27 @@ create table if not exists aliases (
   created_at  timestamptz not null default now(),
   unique (kind, alias, region)
 );
+create table if not exists suggestions (           -- crew corrections, reviewed before use (server/review.mjs)
+  id          serial primary key,
+  kind        text not null check (kind in ('rig-location', 'road-name', 'rig-alias', 'operator-alias')),
+  rig_id      text,
+  lat         double precision,
+  lon         double precision,
+  alias       text,
+  canonical   text,
+  region      text,
+  note        text not null default '',
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  created_at  timestamptz not null default now(),
+  reviewed_at timestamptz
+);
+create table if not exists rig_overrides (         -- approved "the rig is actually here", until it reports again
+  rig_id      text primary key,
+  lat         double precision not null,
+  lon         double precision not null,
+  note        text not null default '',
+  created_at  timestamptz not null default now()
+);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,
@@ -123,8 +144,13 @@ export async function currentRigs() {
   if (!p) return null;
   const run = (await p.query('select * from ingest_runs where ok order by id desc limit 1')).rows[0];
   if (!run) return null;
-  const rows = (await p.query('select data from rigs where last_run = $1', [run.id])).rows;
-  return { generated: run.generated.toISOString(), windowDays: run.window_days, sources: run.sources, rigs: rows.map((r) => r.data) };
+  const rows = (await p.query(`select r.data, o.lat as o_lat, o.lon as o_lon, o.note as o_note, o.created_at as o_at
+    from rigs r left join rig_overrides o on o.rig_id = r.id and o.created_at > coalesce(r.report_date, 'epoch')
+    where r.last_run = $1`, [run.id])).rows;
+  // A crew correction (approved) wins until the rig files a newer report.
+  const rigs = rows.map((r) => (r.o_lat == null ? r.data
+    : { ...r.data, lat: r.o_lat, lon: r.o_lon, acc: 'crew', crewNote: r.o_note, crewAt: r.o_at.toISOString() }));
+  return { generated: run.generated.toISOString(), windowDays: run.window_days, sources: run.sources, rigs };
 }
 
 export async function activeAliases() {
@@ -137,4 +163,14 @@ export async function lastRuns(n = 5) {
   const p = db();
   if (!p) return [];
   return (await p.query('select id, started_at, finished_at, ok, rig_count, error from ingest_runs order by id desc limit $1', [n])).rows;
+}
+
+/** Store a crew correction as pending. Returns its id. */
+export async function addSuggestion(x) {
+  return (await db().query(`insert into suggestions (kind, rig_id, lat, lon, alias, canonical, region, note)
+    values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+  [x.kind, x.rigId, x.lat, x.lon, x.alias, x.canonical, x.region, x.note])).rows[0].id;
+}
+export async function pendingCount() {
+  return +(await db().query("select count(*) from suggestions where status = 'pending'")).rows[0].count;
 }

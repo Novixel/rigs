@@ -171,7 +171,7 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .stepbox { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .steptools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .kmfield { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
-.card .kmfield input { width: 84px; padding: 8px 10px; }
+.card .kmfield input { width: 84px; padding: 8px 10px; min-height: 44px; }
 .tool { min-height: 44px; min-width: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-2); }
 .tool.on { color: var(--fresh); border-color: #2c6b48; }
 .tool:disabled { opacity: .35; }
@@ -204,3 +204,30 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
   .route .km { width: 56px; }
   .btn { font-size: 14px; }
 }
+
+/* rig pins and clusters (28 px tap area around a 16 px dot) */
+.rig-pin { display: grid; place-items: center; }
+.rig-pin span { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid #0f1115; box-sizing: border-box; background: var(--c, #7d8696); }
+.rig-pin.fresh { --c: #36d07c; } .rig-pin.recent { --c: #f5b83d; } .rig-pin.stale { --c: #7d8696; }
+.rig-cluster { display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, var(--c) 35%, transparent); }
+.rig-cluster span { display: grid; place-items: center; width: calc(100% - 8px); height: calc(100% - 8px); border-radius: 50%;
+  background: var(--c); color: #0f1115; font: 700 14px/1 system-ui, sans-serif; border: 2px solid #0f1115; box-sizing: border-box; }
+.rig-cluster.fresh { --c: #36d07c; } .rig-cluster.recent { --c: #f5b83d; } .rig-cluster.stale { --c: #9aa3b2; }
+.abroads { mix-blend-mode: normal; }
+
+/* crew corrections */
+.fix { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #ffffff08; }
+.fix h3 { margin-top: 0; }
+.fix select, .fix input:not(.hp) { width: 100%; min-height: 44px; font-size: 16px; box-sizing: border-box; }
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.ts:empty { display: none; }
+
+/* hosting referral card (bottom of the rig list) */
+.hostcard { display: flex; align-items: center; gap: 12px; margin: 18px 0 4px; padding: 12px 14px; min-height: 44px;
+  border: 1px solid var(--line); border-radius: 14px; text-decoration: none; color: var(--text);
+  background: linear-gradient(135deg, #853bce22, #ffffff06); }
+.hostcard:active { background: #853bce33; }
+.hc-logo { font-size: 24px; flex: none; }
+.hc-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hc-text small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.hc-go { margin-left: auto; font-size: 22px; color: var(--muted); }
