@@ -2,6 +2,7 @@
 //   GET /api/rigs      current rigs from Postgres, each with { fresh: { score, level, probablyMoved, reason } };
 //                      falls back to the bundled public/data/rigs.json when the database has nothing
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
+//   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey } for the correction form
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
@@ -92,7 +93,7 @@ async function api(req, res, path) {
     if (dbReady) { try { list = await activeAliases(); } catch (e) { console.error('aliases:', e.message); } }
     return json(req, res, 200, { aliases: list || DEFAULT_ALIASES, live: !!list });
   }
-  if (path === '/api/health' && req.url.includes('boot')) return json(req, res, 200, { ok: true, db: dbReady });
+  if (path === '/api/ready') return json(req, res, 200, { ok: true, db: dbReady });   // Railway's deploy check: up = ready
   if (path === '/api/health') {
     let runs = [];
     if (dbReady) { try { runs = await lastRuns(3); } catch { /* reported as db: false below */ } }

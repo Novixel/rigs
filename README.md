@@ -107,12 +107,14 @@ npm test         # all tests, no network needed
 
 Live at **https://gotorig.ca** (also https://gotorig.up.railway.app). Railway project `gotorig`:
 
-- **web**: runs `npm start` (`server/index.mjs`), with health check `/api/health?boot=1`. The build runs `npm test`, so a
+- **web**: runs `npm start` (`server/index.mjs`), with deploy check `/api/ready`. The build runs `npm test`, so a
   failing test stops the deploy and the old version keeps running.
 - **ingest**: runs `npm run ingest` on cron `15 1,8,13,17 * * *` (UTC). It loads AER ST49 + ST1 and BCER into Postgres.
-- **Postgres**, with Railway's scheduled backups.
-- `/api/health` answers 503 when the last two updates failed, or nothing good has come in for 18 hours. A Railway monitor
-  alerts on that.
+- **Postgres**. Railway's scheduled backups need the Pro plan. Rig positions rebuild themselves at the next update, so
+  `npm run backup` saves only what can't be rebuilt (nicknames, corrections, approved rig spots, the licence memory) to a JSON
+  file. `npm run backup -- restore <file>` puts it back.
+- `/api/health` answers 503 when the last two updates failed, or nothing good has come in for 18 hours. Point any uptime
+  monitor at it. A failed **ingest** run also shows as a failed deployment in Railway, which emails the account owner.
 
 Deploys come from GitHub: push to the branch Railway follows and it builds.
 
@@ -123,6 +125,7 @@ To review crew corrections from your computer, use the Postgres public URL (Rail
 DATABASE_URL=… npm run review                 # what's waiting
 DATABASE_URL=… npm run review -- approve 12   # use it
 DATABASE_URL=… npm run review -- reject 12
+DATABASE_URL=… npm run backup                 # gotorig-backup-YYYY-MM-DD.json
 ```
 
 ## The old static copy (GitHub Pages)
