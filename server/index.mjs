@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
-import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPage, SITE } from './web.mjs';
+import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPage, SITE, CF_ANALYTICS } from './web.mjs';
 import { supporterConfig, cleanEmail } from './supporter.mjs';
 import { proConfig, checkKey, currentDeals } from './money.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup } from './db.mjs';
@@ -210,7 +210,7 @@ function previewPage(req, res, { title, desc, hash }) {
 </head><body style="background:#0f1115;color:#eef0f4;font:16px system-ui;padding:24px">
 <p><a style="color:#ff7a1a" href="${attr(target)}">Open ${attr(title)} in GoToRig</a></p></body></html>`;
   send(req, res, 200, html, TYPES['.html'], { 'Cache-Control': 'public, max-age=300', 'X-Robots-Tag': 'noindex',
-    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
+    'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}' ${CF_ANALYTICS}; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
 }
 // /r/<id> is the app itself, opened on that rig: a real page for search engines and link previews.
 let indexCache = { mtime: 0, html: '' };

@@ -1,23 +1,26 @@
 // What every GoToRig response carries (security headers), who is asking (for the rate limits), and
 // the pages search engines read: robots.txt, sitemap.xml and one real page per rig (/r/<id>).
 //
-// No analytics and no tracking of any kind. The Content-Security-Policy also stops third-party
-// scripts being slipped into the page (for example an analytics beacon added by a proxy).
+// No Google tag, no ad networks, no tracking. The one outside script allowed is Cloudflare Web Analytics
+// (cookieless visit counts, added by Cloudflare's proxy and named in the app's privacy section). The
+// Content-Security-Policy stops any other third-party script being slipped into the page.
 
 export const SITE = 'https://gotorig.ca';
 
 // Every outside address the app really uses: map tiles (OpenStreetMap, Esri satellite, the Alberta
 // township grid and access roads), road data for the route follower (Overpass mirrors, Nominatim),
-// and Cloudflare Turnstile (the bot check on forms, only when it's set up).
+// Cloudflare Turnstile (the bot check on forms, only when it's set up), and Cloudflare Web Analytics.
 const TILES = 'https://tile.openstreetmap.org https://server.arcgisonline.com https://geospatial.alberta.ca';
 const ROAD_DATA = 'https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://overpass.private.coffee https://nominatim.openstreetmap.org';
 const TURNSTILE = 'https://challenges.cloudflare.com';
+export const CF_ANALYTICS = 'https://static.cloudflareinsights.com';   // the script; it reports to /cdn-cgi/rum (same site)
+const CF_ANALYTICS_REPORT = 'https://cloudflareinsights.com';           // where it reports if not proxied
 export const CSP = [
   "default-src 'self'",
-  `script-src 'self' ${TURNSTILE}`,
+  `script-src 'self' ${TURNSTILE} ${CF_ANALYTICS}`,
   "style-src 'self' 'unsafe-inline'",   // the app sets a few style="" attributes when it draws
   `img-src 'self' data: blob: ${TILES}`,
-  `connect-src 'self' ${TILES} ${ROAD_DATA}`,   // the service worker saves tiles for offline
+  `connect-src 'self' ${TILES} ${ROAD_DATA} ${CF_ANALYTICS_REPORT}`,   // the service worker saves tiles for offline
   `frame-src ${TURNSTILE}`,
   "worker-src 'self'", "manifest-src 'self'", "font-src 'self'", "object-src 'none'",
   "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'", 'upgrade-insecure-requests',
