@@ -4,8 +4,9 @@
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
-//   GET /api/config    { turnstileSiteKey, corrections, ad } (ad: null unless ADS_ENABLED=1, see ads.mjs)
+//   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals } (ads, Pro and deals are null while off)
 //   POST /api/signup   launch news by email (supporter bar; see supporter.mjs)
+//   POST /api/pro/check  checks a GoToRig Pro key (only while PRO_ENABLED; see money.mjs)
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
@@ -19,6 +20,7 @@ import { createHash } from 'node:crypto';
 import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
 import { supporterConfig, cleanEmail } from './supporter.mjs';
+import { proConfig, checkKey, currentDeals } from './money.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup } from './db.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
@@ -107,7 +109,7 @@ async function api(req, res, path) {
     const healthy = !dbReady || (!failing && !stale);
     return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
   }
-  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady) });
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals() });
   return json(req, res, 404, { error: 'not found' });
 }
 
@@ -117,13 +119,14 @@ async function api(req, res, path) {
 // stored), and Cloudflare Turnstile when TURNSTILE_SECRET is set.
 const SALT = Math.random().toString(36);
 const recent = new Map();   // hash -> [times]
-function limited(req, kind = 'fix') {
+// count: false only asks whether the limit is reached, without counting this request.
+function limited(req, kind = 'fix', { max = 6, count = true } = {}) {
   const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   const k = kind + createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
   const now = Date.now(), list = (recent.get(k) || []).filter((t) => now - t < 864e5);
   if (recent.size > 5000) recent.clear();
-  if (list.length >= 6) return true;
-  list.push(now); recent.set(k, list);
+  if (list.length >= max) return true;
+  if (count) { list.push(now); recent.set(k, list); }
   return false;
 }
 async function readJson(req, max = 4096) {
@@ -172,6 +175,19 @@ async function signup(req, res) {
   return json(req, res, added ? 201 : 200, { ok: true, already: !added });
 }
 
+// Pro keys are checked here and remembered on the phone; nothing about the key is stored.
+async function proCheck(req, res) {
+  if (!proConfig()) return json(req, res, 404, { error: 'not found' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req, 512); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  // Only wrong keys count (10 a day per connection), so a camp sharing one connection isn't locked out.
+  if (limited(req, 'pro', { max: 10, count: false })) return json(req, res, 429, { error: 'Too many wrong keys today. Try again tomorrow.' });
+  const r = checkKey(process.env, b.key);
+  if (!r.ok) limited(req, 'pro', { max: 10 });
+  return json(req, res, 200, r.ok ? { ok: true, until: r.until } : { ok: false, error: r.error });
+}
+
 // ------------------------------------------------------------------ link previews
 const attr = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 function origin(req) {
@@ -208,6 +224,7 @@ const server = createServer(async (req, res) => {
     try { url = new URL(req.url, 'http://x'); path = decodeURIComponent(url.pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
     if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
+    if (req.method === 'POST' && path === '/api/pro/check') return await proCheck(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     if (path.startsWith('/api/')) return await api(req, res, path);
     const rig = path.match(/^\/r\/([A-Za-z0-9._-]{1,40})\/?$/);

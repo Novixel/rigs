@@ -263,3 +263,14 @@ body.kb-open.has-bar #map { top: 0; }
 .lead { color: var(--text); line-height: 1.45; }
 .note.good { border-color: #36d07c66; color: #b8f0cf; }
 .signup .field input { width: 100%; min-height: 44px; font-size: 16px; box-sizing: border-box; }
+
+/* GoToRig Pro and local deal spots (both off unless the server turns them on) */
+.pro-tag { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-weight: 700;
+  letter-spacing: .03em; color: #1a1205; background: #ffb37a; vertical-align: 1px; }
+.foot .prolink { display: inline; min-height: 0; padding: 0; font: inherit; color: #ffb37a; text-decoration: underline; }
+.price { margin: 4px 0 10px; font-size: 18px; }
+.price b { font-size: 22px; color: #ffb37a; }
+.price small { color: var(--muted); font-size: 13px; }
+.prolist { margin: 4px 0 12px; padding-left: 20px; line-height: 1.45; }
+.prolist li { margin: 4px 0; }
+.dealspot .ad-label { color: #ffb37a; }

@@ -155,6 +155,52 @@ nothing, and it hides while the keyboard is up. Closing it is remembered on that
 - Sign-ups are limited to 6 a day per connection (counted in memory with a salted hash, never stored) and use the same
   bot check as corrections when Turnstile is set up.
 
+### GoToRig Pro and local deal spots (both off)
+
+The two money ideas from the rig-app comparison are built in but **off**. Rig search, LSD/NTS lookup, Navigate and
+My sites stay free whatever is set (`server/money.mjs`, `public/deals.js`). Nothing takes payments, and nothing tracks.
+
+**GoToRig Pro** ($4.99 a month or $39.99 a year). Web service variables:
+
+| Variable | What it does |
+| --- | --- |
+| `PRO_ENABLED=on` | Shows the Pro page (`gotorig.ca/#pro`) and a small "GoToRig Pro" link in the footer |
+| `PRO_PRICE_MONTH`, `PRO_PRICE_YEAR` | Prices shown, CAD (defaults 4.99 and 39.99) |
+| `PRO_CHECKOUT_URL` | The "Get Pro" button, e.g. a Stripe Payment Link. Unset: the page says Pro isn't for sale yet |
+| `PRO_FEATURES` | Which extras need Pro: any of `offline,alerts,cards,roads`. **Empty by default, so turning Pro on takes nothing away** |
+| `PRO_SECRET` | Signs Pro keys (16+ characters). The ops service needs the same value |
+| `PRO_REVOKED` | Key ids to stop accepting |
+
+The extras: `offline` (save a route's map for no signal), `alerts` (rig-move alerts), `cards` (sending a site card;
+opening one someone sent stays free), `roads` (the "Lease rds" layer; the route follower still uses Alberta roads for
+everyone). A locked extra shows a small "Pro" tag that opens the Pro page. It's never a pop-up.
+
+There are no accounts. Someone pays through the checkout link, and you send them a Pro key:
+1. Set ops' `OPS_PRO_ISSUE` to the length, e.g. `12 months` (or `1 year, 30 days` for two keys), then ops → Run now.
+2. Copy the key from ops' logs (`GTR-…`), and clear `OPS_PRO_ISSUE`.
+3. Email it, ideally as a link: `https://gotorig.ca/#pro=GTR-…` turns Pro on with one tap.
+
+The phone checks the key once (`POST /api/pro/check`), remembers it, and checks again about once a week when online.
+Only wrong keys count toward a limit of 10 a day per connection, so a camp sharing one connection isn't locked out.
+
+**Local deal spots** ($49 to $99 per area per month, sold by hand). Web service variables:
+
+- `DEALS_ENABLED=on` shows them.
+- `DEALS_JSON` holds the deals, and can be changed in Railway without a deploy:
+  `[{"id":"gp-boots","area":"grande-prairie","category":"boots","shop":"Peace Country Boots","title":"20% off insulated boots","text":"This week, show the app at the till","link":"https://…","until":"2027-02-28"}]`
+  - `area`: one of the towns in `public/deals.js` (Grande Prairie, Dawson Creek, Fort St. John, Fort Nelson,
+    Peace River, High Level, Slave Lake, Whitecourt, Edson, Drayton Valley, Red Deer, Calgary, Medicine Hat,
+    Lloydminster, Bonnyville, Fort McMurray), each covering about 100 km.
+  - `category`: workwear, boots, tools, safety, tires, parts, fuel, hotel, camp or food.
+  - `link`: https, `tel:` or `mailto:`. `image` (optional) goes in `public/deals/`.
+  - `from` / `until` (optional) are dates.
+
+One card shows, marked "Sponsored · Deal near Grande Prairie", below a rig's details or at the bottom of the rig list.
+It is never on the map or the Navigate bar. When it shows, it takes the ad slot's place, so there's never more than one.
+The whole list comes down with the app's settings and the phone picks the deal for the area on its own screen, so
+nothing about where anyone is goes to the server or the shop. When an area has several deals, they take turns by day.
+There are no clicks or views to report to a shop, because none are counted.
+
 ### The ad slot (off)
 
 There's one small ad slot, at the bottom of the rig list and of a rig's page. It is never over the map or the Navigate bar,

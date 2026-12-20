@@ -183,5 +183,54 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
   check('move: a damaged link imports nothing', decodeMove('not-base64!') === null && decodeMove(encodeMove({})) === null);
 }
 
+// ------------------------------------------------------------------ GoToRig Pro and local deal spots (off by default)
+{
+  const { proConfig, issueKey, checkKey, parseLength, cleanDeal, currentDeals } = await import('../server/money.mjs');
+  const { issueKeys } = await import('../server/ops.mjs');
+  const { areaAt, pickDeal, DEAL_AREAS } = await import('../public/deals.js');
+  check('pro: off unless PRO_ENABLED', proConfig({}) === null && proConfig({ PRO_ENABLED: 'off' }) === null && proConfig({ PRO_ENABLED: 'on' })?.on === true);
+  const pc = proConfig({ PRO_ENABLED: '1' });
+  check('pro: $4.99 / $39.99 by default, nothing locked, no checkout, no keys', pc.month === '4.99' && pc.year === '39.99' && pc.features.length === 0 && pc.checkout === null && pc.keys === false, JSON.stringify(pc));
+  const pc2 = proConfig({ PRO_ENABLED: 'yes', PRO_FEATURES: 'offline, Alerts,bogus,alerts', PRO_CHECKOUT_URL: 'http://pay.example', PRO_PRICE_MONTH: '5', PRO_PRICE_YEAR: 'free!', PRO_SECRET: 'x'.repeat(16) });
+  check('pro: only known extras lock, https-only checkout, prices checked', pc2.features.join() === 'offline,alerts' && pc2.checkout === null && pc2.month === '5' && pc2.year === '39.99' && pc2.keys, JSON.stringify(pc2));
+  check('pro: checkout link kept when https', proConfig({ PRO_ENABLED: 'on', PRO_CHECKOUT_URL: 'https://buy.stripe.com/test_123' }).checkout === 'https://buy.stripe.com/test_123');
+
+  const env = { PRO_SECRET: 'a-long-enough-secret' }, now = Date.parse('2026-12-20T12:00:00Z');
+  const k = issueKey(env.PRO_SECRET, 366, now);
+  const ok = checkKey(env, k.key, now);
+  check('pro key: a fresh key works until the day printed', ok.ok && ok.until === k.until && k.until === '2027-12-21' && /^GTR-[0-9A-F]{8}-[0-9A-Z]+-[0-9A-F]{12}$/.test(k.key), JSON.stringify({ k, ok }));
+  check('pro key: case and spaces forgiven', checkKey(env, '  ' + k.key.toLowerCase() + ' ', now).ok);
+  check('pro key: still good on its last day, not the day after', checkKey(env, k.key, Date.parse('2027-12-21T23:00:00Z')).ok && !checkKey(env, k.key, Date.parse('2027-12-22T01:00:00Z')).ok);
+  const tampered = k.key.replace(/-([0-9A-Z]+)-(?=[0-9A-F]{12}$)/, (m, e) => `-${(Number.parseInt(e, 36) + 400).toString(36).toUpperCase()}-`);
+  check('pro key: changing the date breaks it', tampered !== k.key && !checkKey(env, tampered, now).ok);
+  check('pro key: another secret rejects it', !checkKey({ PRO_SECRET: 'some-other-secret!!' }, k.key, now).ok);
+  check('pro key: revoked by id', /turned off/.test(checkKey({ ...env, PRO_REVOKED: `AAAAAAAA, ${k.id.toLowerCase()}` }, k.key, now).error || ''));
+  check('pro key: no secret = not set up; junk = not a key', /set up/.test(checkKey({}, k.key).error) && /look like/.test(checkKey(env, 'hello').error));
+  check('pro key: lengths', parseLength('12 months') === 366 && parseLength('1 year') === 366 && parseLength('30 days') === 30 && parseLength('6m') === 184 && parseLength('2 weeks') === null && parseLength('') === null);
+  const lines = issueKeys({ OPS_PRO_ISSUE: '1 year, nonsense', PRO_SECRET: env.PRO_SECRET }, now);
+  const made = /(GTR-\S+)$/.exec(lines[0])?.[1];
+  check('ops: OPS_PRO_ISSUE prints working keys, refuses bad lengths', made && checkKey(env, made, now).ok && /NOT made for "nonsense"/.test(lines[1]) && /Clear OPS_PRO_ISSUE/.test(lines[2]), lines.join(' | '));
+  check('ops: no PRO_SECRET = no keys, and nothing asked = nothing printed', /NOT made/.test(issueKeys({ OPS_PRO_ISSUE: '1 year' })[0]) && issueKeys({}).length === 0);
+
+  check('deals: off unless DEALS_ENABLED', currentDeals({}) === null && currentDeals({ DEALS_JSON: '[]' }) === null && Array.isArray(currentDeals({ DEALS_ENABLED: 'on' })));
+  const D = (o) => ({ id: 'gp-boots', area: 'grande-prairie', category: 'boots', shop: 'Peace Country Boots', title: '20% off insulated boots', text: 'This week', link: 'https://example.ca/boots', ...o });
+  check('deals: a good deal is kept', cleanDeal(D())?.shop === 'Peace Country Boots');
+  check('deals: unknown area, category, link or missing shop are dropped', !cleanDeal(D({ area: 'mars' })) && !cleanDeal(D({ category: 'casino' })) && !cleanDeal(D({ link: 'http://x.ca' }))
+    && !cleanDeal(D({ link: 'javascript:alert(1)' })) && !cleanDeal(D({ shop: '' })) && !!cleanDeal(D({ link: 'tel:+1 780 555 0100' })));
+  check('deals: images only from our own deals/ folder', cleanDeal(D({ image: 'deals/boots.webp' })).image === 'deals/boots.webp' && cleanDeal(D({ image: 'https://tracker.example/p.gif' })).image === null);
+  const list = currentDeals({ DEALS_ENABLED: '1', DEALS_JSON: JSON.stringify([D(), D(), D({ id: 'old', until: '2026-01-01' }), D({ id: 'gp-tires', category: 'tires', title: 'Winter tires' }), { junk: 1 }]) }, now);
+  check('deals: duplicates, expired and junk dropped', list.map((d) => d.id).join() === 'gp-boots,gp-tires', JSON.stringify(list));
+  check('deals: bad DEALS_JSON = no deals, not a crash', currentDeals({ DEALS_ENABLED: 'on', DEALS_JSON: '{oops' }).length === 0);
+
+  check('deal areas: Grande Prairie rigs are in Grande Prairie; the middle of nowhere is in none', areaAt({ lat: 54.83, lon: -118.9 }) === 'grande-prairie' && areaAt({ lat: 59.9, lon: -112 }) === null && areaAt(null) === null);
+  check('deal areas: Dawson Creek vs Fort St. John by nearest', areaAt({ lat: 55.8, lon: -120.3 }) === 'dawson-creek' && areaAt({ lat: 56.3, lon: -120.9 }) === 'fort-st-john');
+  check('deal areas: every area has a name and position', Object.values(DEAL_AREAS).every((a) => a.name && Number.isFinite(a.lat) && Number.isFinite(a.lon)));
+  const near = { lat: 55.2, lon: -118.7 };
+  const day1 = pickDeal(list, near, Date.parse('2026-12-20T12:00Z')), day2 = pickDeal(list, near, Date.parse('2026-12-21T12:00Z'));
+  check('deals: one deal at a time, shops take turns by day, named by area', day1 && day2 && day1.id !== day2.id && day1.areaName === 'Grande Prairie', JSON.stringify([day1?.id, day2?.id]));
+  check('deals: none outside its area or before it starts', pickDeal(list, { lat: 51.05, lon: -114.07 }, now) === null
+    && pickDeal([cleanDeal(D({ from: '2027-01-01' }))], near, now) === null && pickDeal(null, near) === null);
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

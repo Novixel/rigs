@@ -13,6 +13,7 @@ import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
+import { pickDeal } from './deals.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -85,6 +86,7 @@ $('#grid-toggle').addEventListener('click', (e) => {
 });
 $('#roads-toggle').addEventListener('click', (e) => {
   const on = !map.hasLayer(leaseRoads);
+  if (on && locked('roads')) { toast('The lease-road check is part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
   on ? leaseRoads.addTo(map) : map.removeLayer(leaseRoads);
   e.currentTarget.classList.toggle('on', on);
   localStorage.setItem('rigs-roads', on ? '1' : '');
@@ -175,13 +177,18 @@ async function loadData() {
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
       showSupporter();
-      if ((c.ad || c.supporter?.on || state.view.type === 'signup') && (state.view.type === 'list' || state.view.type === 'rig' || state.view.type === 'signup') && document.activeElement !== q) render();
+      if (locked('roads') && map.hasLayer(leaseRoads)) { map.removeLayer(leaseRoads); $('#roads-toggle').classList.remove('on'); }
+      recheckPro();
+      // Re-draw only pages that show these settings (never a site being edited: it would lose the typing).
+      const shows = ['list', 'rig', 'signup', 'pro'].includes(state.view.type) || (state.view.type === 'site' && c.pro?.features?.length && !state.view.edit && !panel().contains(document.activeElement));
+      if ((c.ad || c.supporter?.on || c.pro || c.deals || state.view.type === 'signup' || state.view.type === 'pro') && shows && document.activeElement !== q) render();
     }).catch(() => { state.config = state.config || {}; if (state.view.type === 'signup') render(); });
   }
 }
 // Once per data update: tell the crew when a rig they saved has gone to a new well.
 let announced = '';
 function announceMoves() {
+  if (locked('alerts')) return;
   const moves = rigMoves(state.sites, state.byId);
   const key = moves.map((m) => m.site.id + m.rig.date).join();
   if (!moves.length || key === announced) return;
@@ -360,6 +367,7 @@ function go(view, { push = true } = {}) {
       : view.type === 'place' ? `#q=${encodeURIComponent(view.query)}`
         : view.type === 'sites' ? '#sites'
           : view.type === 'signup' ? '#signup'
+            : view.type === 'pro' ? '#pro'
           : view.type === 'site' && !view.shared ? `#site=${encodeURIComponent(view.id)}` : '#';
     if (location.hash !== h) history.pushState(null, '', h === '#' ? location.pathname + location.search : h);
   }
@@ -377,6 +385,11 @@ function route() {
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
+  if (h === 'pro') return go({ type: 'pro' }, { push: false });
+  if (raw.startsWith('pro=')) {   // the link in a Pro key email: gotorig.ca/#pro=GTR-…
+    history.replaceState(null, '', '#pro');
+    return go({ type: 'pro', key: h.slice(4) }, { push: false });
+  }
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
@@ -412,6 +425,7 @@ function render() {
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
+  if (v.type === 'pro') return renderPro(v);
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -434,7 +448,7 @@ function renderList() {
   }
   if (!text) {
     html += `<div class="toprow">
-      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
+      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = locked('alerts') ? 0 : rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
       <button class="btn small" data-refresh>↻ Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
@@ -447,7 +461,7 @@ function renderList() {
   if (supporter()?.on && !signedUp() && localStorage.getItem(BAR_KEY)) {
     html += '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>';
   }
-  html += footer({ card: true, ad: true });
+  html += footer({ card: true, ad: true, near: map.getZoom() >= 8 ? { lat: map.getCenter().lat, lon: map.getCenter().lng } : null });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
@@ -590,7 +604,7 @@ function renderRig(r) {
     ${earlier.length ? `<h3>Earlier activity</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
       <span class="dot ${freshness(h.date)}"></span><span class="main"><div class="sub" style="color:var(--text)">${esc(h.loc || '')}</div>
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
-    ${footer({ ad: true })}
+    ${footer({ ad: true, near: p })}
     ${navBar(gmapsNav(p))}
   </div>`;
   bindActions(`${r.name} — ${r.loc}`, {
@@ -649,7 +663,7 @@ function renderSites() {
     const d = state.me ? distKm(state.me, s) : null;
     const n = s.route.steps.length;
     return `<li><button class="item" data-site="${esc(s.id)}"><span class="star" aria-hidden="true">★</span>
-        <span class="main"><div class="title">${esc(s.name)}${rigMove(s, state.byId.get(s.rigId)) ? ' <span class="tag">rig moved</span>' : ''}</div>
+        <span class="main"><div class="title">${esc(s.name)}${!locked('alerts') && rigMove(s, state.byId.get(s.rigId)) ? ' <span class="tag">rig moved</span>' : ''}</div>
         <div class="sub">${esc(s.loc || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`)}${n ? ` · route, ${n} step${n === 1 ? '' : 's'}` : ''}${s.notes ? ' · notes' : ''}</div></span>
         <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, s)}` : ''}</span></button></li>`;
   }).join('')}</ul>`
@@ -703,7 +717,7 @@ function renderSite(s, v) {
   const d = state.me ? distKm(state.me, s) : null;
   const ro = shared ? 'readonly' : '';
   const edit = v.edit && !shared;
-  const moved = shared ? null : rigMove(s, state.byId.get(s.rigId));
+  const moved = shared || locked('alerts') ? null : rigMove(s, state.byId.get(s.rigId));
 
   const routeView = steps.length ? `<ol class="route">
       ${s.route.start ? `<li class="ends"><span class="km">${odo(0)}</span><span class="txt">Start: ${esc(s.route.start)}</span></li>` : ''}
@@ -765,7 +779,7 @@ function renderSite(s, v) {
         + `<a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
     : ''}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
-      <button class="btn" data-share-site>Share site</button>
+      ${locked('cards') ? `<button class="btn" data-pro-open>Share site ${PRO_TAG}</button>` : '<button class="btn" data-share-site>Share site</button>'}
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
@@ -778,7 +792,7 @@ function renderSite(s, v) {
       ${shared ? '' : `<button class="link" data-edit>${edit ? 'Done' : steps.length ? 'Edit' : 'Add a route'}</button>`}</h3>
     ${review}
     ${edit ? routeEdit : routeView}
-    ${autoBtn || pts ? `<div class="actions">${autoBtn}${pts && !shared ? '<button class="btn" data-offline>⬇ Save route for offline</button>' : ''}</div>` : ''}
+    ${autoBtn || pts ? `<div class="actions">${autoBtn}${pts && !shared ? (locked('offline') ? `<button class="btn" data-pro-open>⬇ Save route for offline ${PRO_TAG}</button>` : '<button class="btn" data-offline>⬇ Save route for offline</button>') : ''}</div>` : ''}
     ${edit && state.server ? (v.teach ? correctionForm(`<h3>Teach GoToRig a nickname</h3>
       <label class="field">What is it?<select name="kind"><option value="road-name">A road</option><option value="rig-alias">A rig or contractor</option><option value="operator-alias">An oil company</option></select></label>
       <label class="field">What crews call it<input name="alias" maxlength="60" required placeholder="e.g. the Pincher"></label>
@@ -1126,6 +1140,107 @@ function renderSignup() {
   });
 }
 
+// ---------------------------------------------------------------- GoToRig Pro (off unless the server turns it on)
+// server/money.mjs: PRO_ENABLED shows the Pro page; PRO_FEATURES says which extras need Pro (none
+// by default, so turning Pro on takes nothing away). Rig search, LSD/NTS, Navigate and My sites are
+// always free. No accounts: a Pro key (emailed after paying) is checked once and kept on this phone.
+const PRO_KEY = 'gotorig-pro';
+const PRO_TAG = '<span class="pro-tag">Pro</span>';
+const PRO_EXTRAS = [
+  ['offline', 'Save routes for offline: the map along your route, for when there’s no signal'],
+  ['alerts', 'Rig-move alerts: know when a saved rig goes to a new well'],
+  ['cards', 'Shared site cards: send a site, its route and notes to the crew'],
+  ['roads', 'Lease-road check: Alberta access roads on the map for the last mile'],
+];
+const proCfg = () => (state.config?.pro?.on ? state.config.pro : null);
+const proSaved = () => { try { return JSON.parse(localStorage.getItem(PRO_KEY) || 'null'); } catch { return null; } };
+const today = () => new Date().toISOString().slice(0, 10);
+const isPro = () => { const p = proSaved(); return !!(p?.key && p.until >= today()); };
+/** Is this extra behind Pro right now (Pro on, the extra listed, and no key on this phone)? */
+const locked = (feature) => !!(proCfg()?.features?.includes(feature) && !isPro());
+async function checkPro(key) {
+  const r = await fetch('api/pro/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
+  return j;
+}
+// Once a week, when online, ask whether the key still works (it may have run out or been turned off).
+async function recheckPro() {
+  const p = proSaved();
+  if (!proCfg() || !p?.key || !navigator.onLine || Date.now() - (p.checked || 0) < 7 * 864e5) return;
+  try {
+    const j = await checkPro(p.key);
+    if (j.ok) localStorage.setItem(PRO_KEY, JSON.stringify({ ...p, until: j.until, checked: Date.now() }));
+    else { localStorage.removeItem(PRO_KEY); toast(`GoToRig Pro is off on this phone: ${j.error}`, 6000); render(); }
+  } catch { /* no signal or server busy: try again next time */ }
+}
+function renderPro(v) {
+  const pro = proCfg();
+  if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
+  if (!pro) return go({ type: 'list' }, { push: false });
+  const saved = proSaved(), has = isPro();
+  const extras = PRO_EXTRAS.filter(([k]) => pro.features.includes(k));
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>GoToRig Pro</h2>
+    <p class="price"><b>$${esc(pro.month)}</b> a month or <b>$${esc(pro.year)}</b> a year <small>(CAD)</small></p>
+    <p class="lead">Free, always: rig search, LSD and NTS lookup, Navigate and My sites. No account, no tracking.</p>
+    ${extras.length ? `<h3>Pro adds</h3><ul class="prolist">${extras.map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>`
+      : '<p class="lead">Pro keeps GoToRig going. Everything in the app stays open to everyone for now.</p>'}
+    ${has ? `<div class="note good">✓ GoToRig Pro is on for this phone until ${esc(saved.until)}. Thank you!</div>
+        <div class="actions"><button class="btn" data-pro-forget>Remove the key from this phone</button></div>`
+      : `${pro.checkout ? `<a class="btn primary wide" href="${esc(pro.checkout)}" target="_blank" rel="noopener">Get Pro</a>
+        <p class="hint">Payment is on our payment provider’s page. We email you a Pro key to enter below.</p>`
+        : `<div class="note">Pro isn’t for sale yet.${supporter()?.on ? ' Get launch news and you’ll hear when it is.' : ''}</div>
+        ${supporter()?.on && !signedUp() ? '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>' : ''}`}
+      ${pro.keys ? `<form class="signup" data-pro-form novalidate>
+        <label class="field">Have a Pro key?<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="GTR-…" value="${esc(v.key || '')}"></label>
+        <button class="btn wide" type="submit">Use this key</button></form>` : ''}`}
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
+  on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
+  on('[data-pro-forget]', 'click', () => { localStorage.removeItem(PRO_KEY); render(); });
+  const form = panel().querySelector('[data-pro-form]');
+  if (!form) return;
+  const use = async () => {
+    const btn = form.querySelector('[type=submit]'), key = form.key.value.trim();
+    if (!key) return form.key.focus();
+    hideKeyboard();
+    btn.disabled = true; btn.textContent = 'Checking…';
+    try {
+      const j = await checkPro(key);
+      if (!j.ok) throw new Error(j.error);
+      localStorage.setItem(PRO_KEY, JSON.stringify({ key, until: j.until, checked: Date.now() }));
+      toast('GoToRig Pro is on. Thank you!', 4000);
+      v.key = '';
+      render();
+    } catch (err) {
+      toast(navigator.onLine ? err.message : 'No signal. Try again when you have some.', 5000);
+      btn.disabled = false; btn.textContent = 'Use this key';
+    }
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); use(); });
+  if (v.key && !has) use();   // opened from the link in the key email
+}
+// Footer "GoToRig Pro" link and locked buttons, on every page.
+panel().addEventListener('click', (e) => { if (e.target.closest('[data-pro-open]')) go({ type: 'pro' }); });
+
+// ---------------------------------------------------------------- local deal spots (off unless the server turns them on)
+// One card for a shop near the rig (or the middle of the map), plainly marked Sponsored. The phone
+// picks it from the deal list it already has (public/deals.js): nothing about where anyone is, or
+// what they look at, goes to the server or the shop. No counting, no ad network.
+function dealSlot(near) {
+  const deals = state.config?.deals;
+  if (!near || !Array.isArray(deals) || !deals.length) return '';
+  const d = pickDeal(deals, near);
+  if (!d || !/^(https:|tel:|mailto:)/i.test(d.link || '')) return '';
+  return `<a class="adslot dealspot" href="${esc(d.link)}" target="_blank" rel="sponsored noopener noreferrer">
+    ${d.image ? `<img src="${esc(d.image)}" alt="" width="56" height="56" loading="lazy">` : ''}
+    <span class="ad-text"><span class="ad-label">Sponsored · Deal near ${esc(d.areaName)}</span>
+      <b>${esc(d.title)}</b><small>${d.text ? esc(d.text) + ' · ' : ''}${esc(d.shop)}</small></span></a>`;
+}
+
 // GoToRig is hosted on Railway. The card is a plain link with the owner's referral code: no
 // script, no tracking, shown only at the bottom of the rig list.
 const REFERRAL = 'https://railway.com?referralCode=7ZdI2T';
@@ -1144,9 +1259,10 @@ function adSlot() {
     <span class="ad-text"><span class="ad-label">${esc(a.label || 'Ad')}${a.sponsor ? ' · ' + esc(a.sponsor) : ''}</span>
       <b>${esc(a.title)}</b>${a.text ? `<small>${esc(a.text)}</small>` : ''}</span></a>`;
 }
-function footer({ card = false, ad = false } = {}) {
+function footer({ card = false, ad = false, near = null } = {}) {
   const m = state.meta;
-  return `${ad ? adSlot() : ''}${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  const pro = proCfg() ? `<button class="link prolink" data-pro-open>${isPro() ? '✓ GoToRig Pro' : 'GoToRig Pro'}</button> · ` : '';
+  return `${ad ? dealSlot(near) || adSlot() : ''}${card ? hostCard() : ''}<div class="foot">${pro}<b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }

@@ -8,13 +8,30 @@
 //   3. deletes the launch-news sign-ups listed in OPS_FORGET ("a@b.ca, c@d.ca"), for anyone who
 //      asks to be removed, and prints how many sign-ups there are;
 //   4. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
-//      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv.
+//      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv;
+//   5. makes GoToRig Pro keys asked for in OPS_PRO_ISSUE ("12 months", or "1 year, 30 days" for two),
+//      printed in the logs to email to whoever paid. Needs PRO_SECRET, the same as the web service's.
 // Run it now from the dashboard (ops → Run now) or with Railway's run-cron.
 import { db, closeDb, migrate } from './db.mjs';
 import { parseActions, listSuggestions, decide, show } from './review.mjs';
 import { makeBackup, backupSummary } from './backup.mjs';
 import { bucketFromEnv, putObject } from './s3.mjs';
 import { emailList } from './supporter.mjs';
+import { issueKey, parseLength } from './money.mjs';
+
+/** Pro keys for OPS_PRO_ISSUE: one per comma-separated length. Lines to print. */
+export function issueKeys(env = process.env, now = Date.now()) {
+  const asks = String(env.OPS_PRO_ISSUE || '').split(',').map((x) => x.trim()).filter(Boolean);
+  if (!asks.length) return [];
+  if (String(env.PRO_SECRET || '').length < 16) return ['Pro keys NOT made: set PRO_SECRET (16+ characters, the same as the web service).'];
+  const out = asks.map((ask) => {
+    const days = parseLength(ask);
+    if (!days) return `Pro key NOT made for "${ask}": write it like "12 months", "1 year" or "30 days".`;
+    const k = issueKey(env.PRO_SECRET, days, now);
+    return `Pro key (${ask}, works until ${k.until}, id ${k.id}): ${k.key}`;
+  });
+  return [...out, 'Clear OPS_PRO_ISSUE now, or the next run makes new keys. To stop a key working, add its id to PRO_REVOKED on the web service.'];
+}
 
 /** The sign-up list as CSV (email,signed_up). */
 export const signupsCsv = (rows) => 'email,signed_up\n' + rows.map((r) => `${r.email},${new Date(r.created_at).toISOString()}`).join('\n') + (rows.length ? '\n' : '');
@@ -39,6 +56,8 @@ async function main() {
   }
   const signups = (await p.query('select email, created_at from signups order by created_at')).rows;
   console.log(`Launch-news sign-ups: ${signups.length}`);
+
+  for (const line of issueKeys()) console.log(line);
 
   const bucket = bucketFromEnv();
   const b = await makeBackup(p);
