@@ -71,7 +71,7 @@ The regulators publish which contractor and rig is on which well, every day, for
   as data; the route follower already counts km from a road's start, so km ticks along a lease road could be drawn from
   that. A "km monitor" (live km from the last turn while driving) needs the app open on screen: see the next item.
 
-## Our own destination tracking (proposal, not built)
+## Our own destination tracking (option 1 built on branch `lease-road-view`; 2 not built)
 
 Goal: learn the real last kilometres to sites, so 🧭 pins and lease-road routes get better, without tracking people.
 
@@ -81,6 +81,10 @@ So GoToRig can only record a drive while it's the app on screen.
 1. **Drive the last part in GoToRig (no new data collected).** Google Maps gets the crew to the last highway pin; from there a
    "Lease road" view shows the province's lease roads, the pins and the crew's position, and records the track while open.
    The track is saved with the site on the phone and goes with Share like the pins do. Also the natural home for a km monitor.
+   **Built (December 2026), `public/drive.js`:** fixes rougher than ±50 m, closer than 10 m or faster than 250 km/h are
+   skipped; a silence of 30 s+ with a 300 m+ jump starts a new stretch (no line drawn through the bush). Saved as Google
+   encoded polylines, simplified (Douglas-Peucker from 5 m up) to ≤ 600 points / 8,000 characters: a 1 km test drive is
+   ~20 characters, a share link with it ~700. Screen Wake Lock keeps the screen on where the browser allows it.
 2. **Send this route to improve GoToRig (opt-in, per route).** Uploads only the stretch from the last highway turn to the site
    (so where a drive starts never leaves the phone), with no account and no IP stored, reviewed like corrections. Needs a
    line in the privacy statement before it ships.

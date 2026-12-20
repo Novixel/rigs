@@ -4,6 +4,8 @@
 // apps). Data never leaves the phone unless the user shares a link or backs up to a file.
 // Everything read from storage, a backup file or a share link goes through cleanSite().
 
+import { cleanTrack } from './drive.js';
+
 export const STORE_KEY = 'rigs-sites-v1';
 const LIMITS = { name: 120, loc: 120, notes: 5000, start: 200, step: 300, steps: 40 };
 export const MAX_WAYPOINTS = 9;   // Google Maps URL limit (3 if it opens in a phone browser, not the app)
@@ -13,7 +15,8 @@ export const MAX_WAYPOINTS = 9;   // Google Maps URL limit (3 if it opens in a p
  *   auto: the point was placed by "Place pins for me" (follow.js), not tapped by the user
  *   kmAuto: the distance was measured on the road map, not typed
  * @typedef {{ id: string, name: string, lat: number, lon: number, loc: string, notes: string,
- *   rigId: string|null, route: { start: string, steps: Step[] }, updated: number }} Site
+ *   rigId: string|null, route: { start: string, steps: Step[] }, track: Track|null, updated: number }} Site
+ * @typedef {{ line: string, km: number, at: number }} Track  a drive recorded in the Lease road view (drive.js)
  */
 
 const str = (v, max) => (typeof v === 'string' ? v : '').slice(0, max);
@@ -49,6 +52,7 @@ export function cleanSite(s) {
         };
       }),
     },
+    track: cleanTrack(s.track),
     updated: num(s.updated, 0, 8.64e15) ?? Date.now(),
   };
 }
@@ -84,12 +88,17 @@ export function mergeSites(current, incoming) {
 // The whole site travels inside the link (#share=…), so a crew member can open it and
 // save it without any server or account.
 const b64url = {
-  enc: (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  enc: (s) => {   // in pieces: a long site (notes, 40 steps, a recorded drive) is too many arguments for one call
+    const bytes = new TextEncoder().encode(s);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
   dec: (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))),
 };
 export function encodeShare(site) {
-  const { id, name, lat, lon, loc, notes, rigId, route, updated } = cleanSite(site);
-  return b64url.enc(JSON.stringify({ v: 1, id, name, lat, lon, loc, notes, rigId, route, updated }));
+  const { id, name, lat, lon, loc, notes, rigId, route, track, updated } = cleanSite(site);
+  return b64url.enc(JSON.stringify({ v: 1, id, name, lat, lon, loc, notes, rigId, route, ...(track ? { track } : {}), updated }));
 }
 export function decodeShare(code) {
   try { return cleanSite(JSON.parse(b64url.dec(code))); } catch { return null; }

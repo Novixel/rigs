@@ -46,6 +46,12 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   with no signal. That's zoom 11–15, plus zoom 16 at each turn and the site, at most 700 tiles, along with the Alberta grid.
   Satellite is not pre-fetched: Esri's terms don't allow offline saving outside ArcGIS, and OpenStreetMap's tile policy rules
   out bulk downloads at zoom 17+.
+- **Lease road view** (🛣 on a saved site, `public/drive.js`): for the last part of the trip, off the highway. Your position
+  on the lease roads layer (switched on while it's open), distance and direction to the site, a trip km counter, and the next
+  typed turn by odometer (tap a step at that turn to set the km there). The screen stays on. **Record this drive** keeps the
+  track, simplified to at most 600 points, with the site as a blue line; it is included in the site's share link, backups and
+  the offline map, and stays on the phone otherwise. An unfinished recording survives a reload. A web page only gets your
+  location while it's on screen, so this works with GoToRig in front, not behind Google Maps.
 - **Map layers** (the **Layers** button, `public/layers.js`): tick what to show over the rigs. All off except the grid; choices
   are kept on the phone. Sources and licences: `docs/RESEARCH.md`.
   - **Lease roads**: the Government of Alberta's access and facility roads and the BC Energy Regulator's oil and gas road
@@ -82,6 +88,7 @@ public/            static site (no framework, no build step)
   abroads.js       Alberta access roads: overlay, fetch, merge into the OSM road set
   alerts.js        "your rig moved" for saved sites
   offline.js       map tiles along a route, saved for offline
+  drive.js         Lease road view: GPS fixes -> recorded drive (encoded polyline), trip odometer, next turn
   fresh.js         freshness score and "probably moved"
   aliases.js       road, rig and operator nicknames (built-in + from the server)
   vendor/          Leaflet 1.9.4, Leaflet.markercluster 1.5.3 (both MIT)
@@ -96,6 +103,7 @@ test/geo.test.mjs       checks the converters against official government coordi
 test/features.test.mjs  search ranking, directions parsing, share links, site storage
 test/server.test.mjs    freshness, aliases, the server with no database (fallbacks, previews, limits)
 test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
+test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
                         south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```

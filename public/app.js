@@ -15,6 +15,9 @@ import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 import {
+  newRecording, addFix, tripKm, makeTrack, trackLines, saveRecording, loadRecording, clearRecording, nextStep, saveOdometer, loadOdometer,
+} from './drive.js';
+import {
   LAYERS, MIN_ZOOM, loadLayers, saveLayers, AB_WELLS, BC_WELLS, AB_WELL_STYLE, BC_WELL_STYLE, AB_BOUNDS, BC_BOUNDS,
   NEW_WELL_COLOR, addBcLife, BC_ROADS, touchesAB, touchesBC, BC_ROAD_STYLE, BC_FAC, AB_FAC_STYLE, BC_FAC_STYLE,
   facilityQueries, parseFacilities, nearestFacilities, nearness,
@@ -471,6 +474,7 @@ function go(view, { push = true } = {}) {
           : view.type === 'signup' ? '/#signup'
             : view.type === 'privacy' ? '/#privacy'
               : view.type === 'layers' ? '/#layers'
+                : view.type === 'drive' ? `/#drive=${encodeURIComponent(view.id)}`
             : view.type === 'site' && !view.shared ? `/#site=${encodeURIComponent(view.id)}` : '/';
     if (location.pathname + location.hash !== url) history.pushState({ inApp: true }, '', url);
   }
@@ -502,6 +506,7 @@ function route() {
   if (h === 'privacy') return go({ type: 'privacy' }, { push: false });
   if (h === 'layers') return go({ type: 'layers' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
+  if (h.startsWith('drive=') && siteById(h.slice(6))) return go({ type: 'drive', id: h.slice(6) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
     history.replaceState(null, '', location.pathname + location.search);   // don't import twice on reload
@@ -535,6 +540,8 @@ function render() {
   const v = state.view;
   const rig = v.type === 'rig' && state.byId.get(v.id);
   document.title = rig ? `${rig.name}: rig location | GoToRig` : HOME_TITLE;
+  if (v.type !== 'drive') leaveDrive();
+  if (v.type === 'drive') return renderDrive(siteById(v.id), v);
   if (v.type === 'rig') return renderRig(state.byId.get(v.id));
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
@@ -978,10 +985,13 @@ function renderSite(s, v) {
         + `<a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
     : ''}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
+      ${shared ? '' : '<button class="btn" data-drive>🛣 Lease road view</button>'}
       <button class="btn" data-share-site>Share site</button>
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
+    ${!shared && drive.rec?.siteId === s.id ? '<div class="note rec">● Recording your drive to this site. Open the Lease road view to stop and save it.</div>' : ''}
+    ${s.track ? `<div class="note">${shared ? 'Includes a drive recorded to this site' : 'Recorded drive'}: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''}. It's the blue line on the map.</div>` : ''}
     ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
     ${pts ? '<div class="note">If Google Maps opens in a browser instead of the app, it only follows the first 3 points.</div>' : ''}
     <h3>Notes</h3>
@@ -1005,6 +1015,7 @@ function renderSite(s, v) {
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
   on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
   on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
+  on('[data-drive]', 'click', () => go({ type: 'drive', id: s.id }));
   on('[data-moved-ok]', 'click', () => { Object.assign(s, rigStamp(moved.rig), { movedSeen: moved.rig.date }); touch(s); render(); });
   on('[data-offline]', 'click', (b) => offlineRoute(s, b));
   on('[data-teach]', 'click', () => { v.teach = true; render(); });
@@ -1095,6 +1106,175 @@ function renderSite(s, v) {
     v.auto = { ...v.auto, ok: true, placed: v.auto.pending.pins.filter(Boolean).length, pending: null };
     touch(s); render();
   });
+}
+
+// ---------------------------------------------------------------- Lease road view
+// For the last part of the trip, off the highway: your position on the lease roads layer, the
+// site, the typed route by odometer, and a recording of the drive kept with the site (drive.js).
+// The recording stays on this phone; it goes along only when the site is shared or backed up.
+// A web page only gets your location while it's on screen, so this works with GoToRig in front.
+const drive = {
+  rec: loadRecording(),   // a recording in progress (survives a reload), for rec.siteId
+  odo: loadOdometer(), wake: null, roadsAdded: false, saved: 0, live: null, err: '',
+};
+const dayText = (t) => new Date(t).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' });
+const TRACK_STYLE = [{ color: '#fff', weight: 7, opacity: 0.85 }, { color: '#2563eb', weight: 4, opacity: 1 }];
+/** A recorded drive in blue on a white casing (visible on satellite too); returns something to update it with. */
+function drawTrack(lines, layer, faded = false) {
+  const casing = L.polyline(lines, { ...TRACK_STYLE[0], opacity: faded ? 0.35 : TRACK_STYLE[0].opacity, interactive: false }).addTo(layer);
+  const line = L.polyline(lines, { ...TRACK_STYLE[1], opacity: faded ? 0.45 : 1, interactive: false }).addTo(layer);
+  return { setLatLngs: (l) => { casing.setLatLngs(l); line.setLatLngs(l); } };
+}
+async function wakeOn() {
+  if (!navigator.wakeLock || (drive.wake && !drive.wake.released)) return;
+  try { drive.wake = await navigator.wakeLock.request('screen'); } catch { /* battery saver, or not allowed */ }
+}
+document.addEventListener('visibilitychange', () => {   // the screen lock ends when you leave the page; take it back on return
+  if (document.visibilityState === 'visible' && state.view.type === 'drive') wakeOn();
+  if (document.visibilityState === 'hidden') keepRecording(true);   // the phone may close a page it put in the background
+});
+addEventListener('pagehide', () => keepRecording(true));
+function leaveDrive() {
+  if (drive.wake && !drive.wake.released) drive.wake.release().catch(() => {});
+  drive.wake = null;
+  if (drive.roadsAdded && !layersOn.roads) map.removeLayer(leaseRoads);
+  drive.roadsAdded = false;
+  drive.live = null;
+}
+function keepRecording(force) {
+  if (!force && Date.now() - drive.saved < 5000) return;
+  drive.saved = Date.now();
+  if (drive.rec) saveRecording(drive.rec);
+  if (drive.odo.last) saveOdometer(drive.odo);
+}
+function setOdometer(km) {
+  drive.odo = newRecording(state.view.id); drive.odo.km = km;
+  if (state.meFix) addFix(drive.odo, state.meFix, { keep: false });
+  keepRecording(true);
+  driveReadout();
+}
+
+function renderDrive(s, v) {
+  if (!s) return go({ type: 'sites' }, { push: false });
+  if (!map.hasLayer(leaseRoads)) { leaseRoads.addTo(map); drive.roadsAdded = true; }
+  if (!v.fitted && sheet.classList.contains('full')) setSheet('');   // leave room for the map
+  if (drive.odo.siteId !== s.id) drive.odo = newRecording(s.id);    // a trip to another site starts at km 0
+  wakeOn();
+  if (!startWatch()) drive.err = 'This browser can’t give GoToRig your location.';
+  v.follow ??= true;
+  const rec = drive.rec, other = rec && rec.siteId !== s.id ? siteById(rec.siteId) : null;
+  const mine = rec && rec.siteId === s.id;
+  const { starts } = odometer(s.route.steps);
+  const steps = s.route.steps;
+
+  panel().innerHTML = `<div class="card drive">
+    <div class="drive-head"><button class="back" data-back>‹ ${esc(s.name)}</button><span>Lease road view</span></div>
+    <div class="readout">
+      <div><small>To the site</small><b data-to-site>…</b></div>
+      <div><small>Trip km</small><b data-trip>${(Math.round(tripKm(drive.odo) * 10) / 10).toFixed(1)}</b></div>
+    </div>
+    <div class="next" data-next></div>
+    <div class="note" data-gps>${drive.err ? esc(drive.err) : state.me ? '' : 'Finding you…'}</div>
+    <div class="actions">
+      ${other ? `<div class="note wide">You’re recording a drive to ${esc(other.name)}. Stop it there before recording this one.</div>
+        <button class="btn wide" data-goto-rec>Go to ${esc(other.name)}</button>`
+    : mine ? `<button class="btn primary stop" data-rec-stop>■ Stop and save to this site</button>
+        <div class="note rec wide" data-rec>● Recording</div>`
+      : `<button class="btn primary" data-rec-start>● Record this drive</button>`}
+      <button class="btn small" data-reset>Reset km to 0</button>
+      <button class="btn small" data-follow ${v.follow ? 'hidden' : ''}>◎ Follow me</button>
+      ${mine ? '<button class="btn small" data-rec-discard>Discard recording</button>' : ''}
+    </div>
+    ${v.undo ? `<div class="note">${esc(v.undo.text)} <button class="link" data-undo>Undo</button></div>` : ''}
+    ${s.track && !mine ? `<div class="note">Saved drive: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''} (the blue line).
+      <button class="link" data-track-del>Delete it</button></div>` : ''}
+    ${steps.length ? `<h3>Route by odometer</h3><p class="hint">At a turn? Tap it to set the trip km there.</p>
+      <ol class="route drive-steps">${steps.map((st, i) => `<li><button type="button" class="steprow" data-at-step="${i}">
+        <span class="km">${odo(starts[i])}</span><span class="txt"><b>${i + 1}.</b> ${esc(st.text)}</span></button></li>`).join('')}</ol>` : ''}
+    <p class="hint">Lease roads stay on while this view is open (Alberta’s and the BC Energy Regulator’s, many missing from Google and OpenStreetMap).
+      Start recording at the highway turn-off; the screen stays on. Keep GoToRig on screen while you drive: a phone only gives
+      a web page your location while it’s in front. The recording stays on this phone, saved with the site, and goes along
+      only if you share the site. Set it up before you roll.</p>
+  </div>`;
+
+  // map: the site, its pins, the saved drive and the one being recorded
+  drawSiteRoute(s, { noTrack: true });
+  drawTrack(trackLines(s.track), focusLayer, mine);
+  drive.live = mine ? drawTrack(rec.segs.filter((x) => x.length), focusLayer) : null;
+  if (!v.fitted) {
+    v.fitted = true;
+    if (state.me && v.follow) followMe(true);
+    else fitSite(s);
+  }
+  driveReadout();
+
+  on('[data-back]', 'click', goBack);
+  on('[data-goto-rec]', 'click', () => go({ type: 'drive', id: other.id }));
+  on('[data-rec-start]', 'click', () => {
+    drive.rec = newRecording(s.id);
+    if (state.me && state.meFix) addFix(drive.rec, state.meFix);
+    keepRecording(true);
+    v.undo = null;
+    render();
+  });
+  on('[data-rec-stop]', 'click', () => {
+    const track = makeTrack(drive.rec.segs);
+    drive.rec = null; clearRecording();
+    if (!track) { toast('Too short to keep (under 100 m). Nothing was saved.', 4000); return render(); }
+    v.undo = s.track ? { text: `Saved, replacing the drive from ${s.track.at ? dayText(s.track.at) : 'before'}.`, track: s.track } : null;
+    s.track = track; touch(s);
+    toast(`Drive saved to ${s.name}: ${fmtKm(track.km)}`, 3500);
+    render();
+  });
+  on('[data-rec-discard]', 'click', (b) => {
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again to discard'; setTimeout(() => { b.textContent = 'Discard recording'; delete b.dataset.sure; }, 4000); return; }
+    drive.rec = null; clearRecording(); render();
+  });
+  on('[data-track-del]', 'click', () => { v.undo = { text: 'Saved drive deleted.', track: s.track }; s.track = null; touch(s); render(); });
+  on('[data-undo]', 'click', () => { s.track = v.undo.track; v.undo = null; touch(s); render(); });
+  on('[data-reset]', 'click', () => setOdometer(0));
+  on('[data-at-step]', 'click', (b) => {
+    const i = +b.dataset.atStep;
+    setOdometer(starts[i]);
+    toast(`Trip km set to ${starts[i].toFixed(1)}: step ${i + 1}`);
+  });
+  on('[data-follow]', 'click', () => { v.follow = true; followMe(true); driveReadout(); });
+}
+map.on('dragstart', () => {   // moving the map yourself stops it following you
+  if (state.view.type !== 'drive' || !state.view.follow) return;
+  state.view.follow = false;
+  const b = panel().querySelector('[data-follow]'); if (b) b.hidden = false;
+});
+function followMe(jump) {
+  if (!state.me) return;
+  const z = jump ? Math.max(map.getZoom(), 15) : map.getZoom(), narrow = innerWidth < 820;
+  const target = map.unproject(map.project([state.me.lat, state.me.lon], z).add(narrow ? [0, sheet.offsetHeight / 2] : [-210, 0]), z);
+  map.setView(target, z, { animate: !jump });
+}
+/** Update the numbers in place (no re-render on every GPS fix: buttons stay put under a thumb). */
+function driveReadout() {
+  const v = state.view;
+  if (v.type !== 'drive') return;
+  const s = siteById(v.id), p = panel(), set = (sel, html) => { const el = p.querySelector(sel); if (el) el.innerHTML = html; };
+  if (!s) return;
+  const trip = tripKm(drive.odo), { starts, total } = odometer(s.route.steps);
+  set('[data-trip]', (Math.round(trip * 10) / 10).toFixed(1));
+  if (state.me) {
+    const d = distKm(state.me, s);
+    set('[data-to-site]', d < 0.15 ? 'You’re there' : `${fmtKm(d)} <span>${bearing(state.me, s)}</span>`);
+  }
+  const acc = state.meFix?.accuracy;
+  set('[data-gps]', drive.err ? esc(drive.err) : !state.me ? 'Finding you…'
+    : acc > 50 ? `Weak GPS (±${Math.round(acc)} m): km and recording wait for a better fix.` : `GPS ±${Math.round(acc)} m${v.follow ? '' : ' · not following you (tap Follow me)'}`);
+  if (s.route.steps.length) {
+    const n = nextStep(starts, trip);
+    const st = n && s.route.steps[n.i];
+    const pin = st?.lat != null && state.me ? ` · pin ${fmtKm(distKm(state.me, st))} ${bearing(state.me, st)}` : '';
+    set('[data-next]', n ? `<small>Next</small><b>${n.i + 1}. ${esc(st.text)}</b><span>at ${odo(starts[n.i])}, ${n.inKm < 0.05 ? 'now' : `in ${fmtKm(n.inKm)}`}${pin}</span>`
+      : `<small>Every turn is behind you</small><span>Site at about ${odo(total)}${total > trip ? `, in ${fmtKm(total - trip)}` : ''}</span>`);
+    p.querySelectorAll('[data-at-step]').forEach((b) => b.classList.toggle('on', +b.dataset.atStep === n?.i));
+  }
+  if (drive.rec?.siteId === s.id) set('[data-rec]', `● Recording · ${fmtKm(drive.rec.km)} · ${drive.rec.n} points`);
 }
 
 // ---- 🧭 Place pins for me: follow the typed steps on OpenStreetMap roads (follow.js)
@@ -1194,10 +1374,12 @@ async function offlineRoute(s, btn) {
   const pins = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
   const line = v.auto?.line?.length ? v.auto.line : [...pins, [s.lat, s.lon]];
   const spots = [...pins, [s.lat, s.lon]];
-  const street = routeTiles(line, { spots }).map(OSM_TILE);
+  const tracks = trackLines(s.track);   // the recorded drive: the real road, so its tiles are the ones you'll need
+  const tiles = (opts) => { const seen = new Set(); return [line, ...tracks].flatMap((l) => routeTiles(l, opts)).filter((t) => { const k = `${t.z}/${t.x}/${t.y}`; return !seen.has(k) && seen.add(k); }); };
+  const street = tiles({ spots }).map(OSM_TILE);
   const ab = spots.some(([la, lo]) => inAlberta(la, lo)), bc = spots.some(([la, lo]) => inBC(la, lo));
-  const roadsOn = map.hasLayer(leaseRoads);
-  const extra = ab || (bc && roadsOn) ? routeTiles(line, { zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
+  const roadsOn = layersOn.roads || map.hasLayer(leaseRoads);
+  const extra = ab || (bc && roadsOn) ? tiles({ zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
     ...(ab ? [grid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
   let urls = [...street, ...extra];
   if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
@@ -1211,6 +1393,7 @@ async function offlineRoute(s, btn) {
 
 function drawSiteRoute(s, v = {}) {
   const pts = s.route.steps.map((st, i) => ({ ...st, n: i + 1 })).filter((st) => st.lat != null);
+  if (!v.noTrack) drawTrack(trackLines(s.track), focusLayer);   // a drive recorded in the Lease road view: solid blue
   // The roads the app followed (only after 🧭, not saved): solid, so it reads as "the route".
   if (v.auto?.line?.length) {
     L.polyline(v.auto.line, { color: v.auto.ok ? '#ff7a1a' : '#e5484d', weight: 5, opacity: 0.85, interactive: false }).addTo(focusLayer);
@@ -1230,6 +1413,7 @@ function drawSiteRoute(s, v = {}) {
 function fitSite(s, v = {}) {
   const pts = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
   if (v.auto?.line?.length) pts.push(...v.auto.line.filter((_, i) => i % 10 === 0));
+  for (const l of trackLines(s.track)) pts.push(...l.filter((_, i) => i % 5 === 0), l.at(-1));
   if (!pts.length) return flyTo(s, 14);
   fitPoints([...pts, [s.lat, s.lon]], 15);
 }
@@ -1354,7 +1538,8 @@ function renderPrivacy() {
     <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
     <h3>On your phone</h3>
     <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy.
-      Your location, when you tap the locate button, is used on your phone to show where you are.</p>
+      Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
+      A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
     <p>If you sign up for news: your email address and the date, used only for GoToRig news, never shared or sold.
       If you send a rig correction: what you sent. GoToRig doesn’t store IP addresses.</p>
@@ -1496,17 +1681,40 @@ $('#locate').addEventListener('click', () => {
     return go({ type: 'place', loc, g: { ...g, lat: state.me.lat, lon: state.me.lon }, query: `${state.me.lat.toFixed(5)},${state.me.lon.toFixed(5)}` });
   }
   toast('Finding you…');
-  watchId ??= navigator.geolocation.watchPosition((pos) => {
-    const { latitude: lat, longitude: lon, accuracy } = pos.coords;
-    state.me = { lat, lon };
-    meLayer.clearLayers();
-    L.circle([lat, lon], { radius: accuracy, color: '#4aa3ff', weight: 1, fillOpacity: 0.1, interactive: false }).addTo(meLayer);
-    meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1, interactive: false }).addTo(meLayer);
-    $('#locate').classList.add('active');
-    if (firstFix) { firstFix = false; flyTo(state.me, 11); }
-    if (state.view.type === 'list' || state.view.type === 'sites') render();
-  }, (err) => { toast(err.code === 1 ? 'Location permission denied' : 'Could not get location'); }, { enableHighAccuracy: true, maximumAge: 15000 });
+  startWatch();
 });
+function startWatch() {
+  if (!navigator.geolocation) return false;
+  watchId ??= navigator.geolocation.watchPosition(gotFix, (err) => {
+    const msg = err.code === 1 ? 'Location permission denied' : 'Could not get location';
+    if (state.view.type === 'drive') { drive.err = err.code === 1 ? 'Location is off for GoToRig. Allow it in your browser’s site settings to use this view.' : 'Can’t get your location right now.'; driveReadout(); } else toast(msg);
+    if (err.code === 1) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  }, { enableHighAccuracy: true, maximumAge: 5000 });
+  return true;
+}
+function gotFix(pos) {
+  const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+  state.me = { lat, lon };
+  state.meFix = { lat, lon, accuracy, t: pos.timestamp || Date.now() };
+  drive.err = '';
+  if (drive.rec && addFix(drive.rec, state.meFix) === 'added') {
+    drive.live?.setLatLngs(drive.rec.segs.filter((x) => x.length));
+    if (drive.rec.n >= 20000) toast('This recording is full (about 200 km). Stop and save it.', 5000);
+  }
+  if (state.view.type === 'drive') addFix(drive.odo, state.meFix, { keep: false });
+  if (drive.rec || state.view.type === 'drive') keepRecording();
+  meLayer.clearLayers();
+  L.circle([lat, lon], { radius: accuracy, color: '#4aa3ff', weight: 1, fillOpacity: 0.1, interactive: false }).addTo(meLayer);
+  meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1, interactive: false }).addTo(meLayer);
+  $('#locate').classList.add('active');
+  if (state.view.type === 'drive') {
+    firstFix = false;
+    if (state.view.follow) followMe(!state.view.followed);
+    state.view.followed = true;
+    driveReadout();
+  } else if (firstFix) { firstFix = false; flyTo(state.me, 11); }
+  if (state.view.type === 'list' || state.view.type === 'sites') render();
+}
 
 // ================================================================== boot
 drawSites();
