@@ -77,14 +77,14 @@ function densify(geom, step = 0.025) {
 }
 
 /**
- * Add Alberta's roads to an OSM road set where OSM lacks them.
+ * Add Alberta's roads (or BC's, bcroads.js; any Overpass-like ways) to an OSM road set where OSM lacks them.
  * - An Alberta road mostly (>= 60%) within 35 m of OSM roads is already mapped: skipped, but its
  *   name is given to the OSM road as alt_name when the OSM road has no name or a different one.
  * - Otherwise the stretches OSM lacks are added, each with one point on either side, and their
  *   ends are joined to the nearest road within 40 m so the follower can turn onto them.
  * Returns { osm: {elements}, added, named }.
  */
-export function mergeRoads(osm, abWays, { near = 0.035, join = 0.04 } = {}) {
+export function mergeRoads(osm, abWays, { near = 0.035, join = 0.04, prefix = 'ab' } = {}) {
   const elements = (osm?.elements || []).map((w) => (w.type === 'way' ? { ...w, tags: { ...w.tags }, geometry: [...(w.geometry || [])] } : w));
   const ways = elements.filter((w) => w.type === 'way' && w.tags?.highway && Array.isArray(w.geometry) && w.geometry.length >= 2);
   // index of points along OSM roads
@@ -157,7 +157,7 @@ export function mergeRoads(osm, abWays, { near = 0.035, join = 0.04 } = {}) {
       w.geometry[end] = { lat: q.lat, lon: q.lon };
     }
     // Alberta pieces joined to each other share exact end points already (same source).
-    w.id = `ab${added}`;
+    w.id = `${prefix}${added}`;
     elements.push(w);
     added++;
   }

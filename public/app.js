@@ -9,13 +9,16 @@ import {
 } from './sites.js';
 import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
 import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
+import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 import {
-  LAYERS, MIN_ZOOM, loadLayers, saveLayers, AB_WELLS, BC_WELLS, AB_WELL_STYLE, BC_WELL_STYLE, WELL_COLOR, WELL_GONE_COLOR,
-  wellQueries, parseWells, nearestPad, POI_COLOR, cellsFor, describePoi,
+  LAYERS, MIN_ZOOM, loadLayers, saveLayers, AB_WELLS, BC_WELLS, AB_WELL_STYLE, BC_WELL_STYLE, AB_BOUNDS, BC_BOUNDS,
+  NEW_WELL_COLOR, addBcLife, BC_ROADS, touchesAB, touchesBC, BC_ROAD_STYLE, BC_FAC, AB_FAC_STYLE, BC_FAC_STYLE,
+  facilityQueries, parseFacilities, nearestFacilities, nearness,
+  wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
 } from './layers.js';
 
 /* global L */
@@ -47,7 +50,14 @@ let base = bases.street.addTo(map);
 // Alberta Township System grid, drawn by the Government of Alberta's public map service.
 const ATS = 'https://geospatial.alberta.ca/titan/rest/services/base/alberta_township_system/MapServer';
 // An ArcGIS map service drawn as map tiles (each tile is one export of that square).
+// keep(s, w, n, e): only squares it says yes to are asked for (a province's service, its own side of the border).
 const ExportLayer = L.TileLayer.extend({
+  _isValidTile(c) {
+    if (!L.TileLayer.prototype._isValidTile.call(this, c)) return false;
+    if (!this.options.keep) return true;
+    const b = this._tileCoordsToBounds(c);
+    return this.options.keep(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+  },
   getTileUrl(c) {
     const span = 40075016.68557849 / 2 ** c.z, o = 20037508.342789244;
     const x0 = -o + c.x * span, y1 = o - c.y * span, px = 256 * Math.min(2, Math.ceil(devicePixelRatio || 1));
@@ -55,15 +65,26 @@ const ExportLayer = L.TileLayer.extend({
   },
 });
 const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' });
-// Alberta's access and facility roads: the lease roads OpenStreetMap is missing. Alberta only (the service is provincial).
-const leaseRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
-  attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
-// Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and grey.
+// Lease roads, the ones OpenStreetMap is missing: Alberta's access and facility roads, and the BC
+// Energy Regulator's oil and gas road permits, drawn in Alberta's colours (layers.js).
+const abRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
+  bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
+const bcRoads = new ExportLayer('', { service: BC_ROADS, dynamicLayers: BC_ROAD_STYLE, crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
+  bounds: BC_BOUNDS, keep: touchesBC, attribution: 'BC oil and gas roads © BC Energy Regulator' });
+const leaseRoads = L.layerGroup([abRoads, bcRoads]);
+// Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and
+// grey, drilled but not completed (last 12 months) big and green.
 // dpi matches the sharper picture asked for on high-density screens, so the dots stay full size.
+const wellOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells' };
 const wells = L.layerGroup([
-  new ExportLayer('', { service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells',
-    attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' }),
-  new ExportLayer('', { service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells' }),
+  new ExportLayer('', { ...wellOpts, service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' }),
+  new ExportLayer('', { ...wellOpts, service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
+]);   // (+ green dots for drilled-not-completed wells: drawPois, from GoToRig's server)
+// Facilities (batteries, compressors, plants…): teal squares, red outline where sour / H2S is on record.
+const facOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.fac, maxZoom: 19, className: 'facilities' };
+const facilities = L.layerGroup([
+  new ExportLayer('', { ...facOpts, service: AB_WELLS, dynamicLayers: AB_FAC_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Facilities © Gov. of Alberta, BC Energy Regulator' }),
+  new ExportLayer('', { ...facOpts, service: BC_FAC, dynamicLayers: BC_FAC_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
 ]);
 map.attributionControl.setPrefix(false);
 
@@ -97,17 +118,18 @@ $('#layers-open').addEventListener('click', () => (state.view.type === 'layers' 
 // fuel and places to stay (OpenStreetMap, from GoToRig's server by map square). Chosen in "Map
 // layers" (the Layers button), remembered on this phone.
 const layersOn = loadLayers(localStorage);
-const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fuel: 'Fuel stops', stay: 'Places to stay' };
+const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
+const POI_LAYERS = ['stay', 'stop', 'fuel'];   // drawn in this order (fuel on top)
 const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
 const poiLayer = L.layerGroup().addTo(map);
-const poiCells = { fuel: new Map(), stay: new Map() };   // "lat/lon" -> rows | Promise
+const poiCells = { fuel: new Map(), stop: new Map(), stay: new Map(), new: new Map() };   // "lat/lon" -> rows | Promise
 function setLayer(k, on, { tell = false } = {}) {
   layersOn[k] = on;
   saveLayers(localStorage, layersOn);
-  const tile = { grid, roads: leaseRoads, wells }[k];
+  const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
   if (tile) on ? tile.addTo(map) : map.removeLayer(tile);
   if (k === 'grid') grid.bringToFront?.();
-  if (k === 'fuel' || k === 'stay') drawPois();
+  if (POI_LAYERS.includes(k) || k === 'wells') drawPois();
   $('#layers-open').classList.toggle('on', LAYERS.some((x) => x !== 'grid' && layersOn[x]));
   if (tell && on && map.getZoom() < MIN_ZOOM[k]) toast(`${NAMES[k]} show from closer in. Zoom in on an area.`, 3000);
 }
@@ -127,7 +149,19 @@ function drawPois() {
     poiLayer.clearLayers();
     const z = map.getZoom(), b = map.getBounds().pad(0.15);
     let drawn = 0;
-    for (const layer of ['stay', 'fuel']) {
+    // Wells drilled, not completed: big green dots over the wells layer's violet ones. Not tappable
+    // themselves: a tap there finds the pad, as on any well.
+    if (layersOn.wells && z >= MIN_ZOOM.wells) {
+      const keys = cellsFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+      const waiting = keys.map((k) => fetchCell('new', k)).filter((x) => x instanceof Promise);
+      if (waiting.length) Promise.all(waiting).then(() => drawPois());
+      for (const k of keys) {
+        for (const row of Array.isArray(poiCells.new.get(k)) ? poiCells.new.get(k) : []) {
+          if (b.contains([row[0], row[1]])) L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: z >= 14 ? 7 : 5.5, color: '#fff', weight: 1.5, fillColor: NEW_WELL_COLOR, fillOpacity: 1, interactive: false }).addTo(poiLayer);
+        }
+      }
+    }
+    for (const layer of POI_LAYERS) {
       if (!layersOn[layer] || z < MIN_ZOOM[layer]) continue;
       const keys = cellsFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
       const waiting = keys.map((k) => fetchCell(layer, k)).filter((x) => x instanceof Promise);
@@ -138,7 +172,10 @@ function drawPois() {
         for (const row of rows) {
           if (drawn >= 800 || !b.contains([row[0], row[1]])) continue;
           drawn++;
-          L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: z >= 13 ? 7 : 5.5, color: '#fff', weight: 1.5, fillColor: POI_COLOR[layer], fillOpacity: 1 })
+          // UFA, Co-op and cardlocks: a bigger, darker fuel dot with a blue ring, to pick out at a glance.
+          const brand = layer === 'fuel' && isBrandFuel(row), r = z >= 13 ? 7 : 5.5;
+          L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: brand ? r + 1.5 : r, color: brand ? POI_COLOR.fuel : '#fff', weight: brand ? 2.5 : 1.5,
+            fillColor: brand ? BRAND_COLOR : POI_COLOR[layer], fillOpacity: 1 })
             .on('click', (e) => { L.DomEvent.stop(e); openPoi(layer, row); })
             .addTo(poiLayer);
         }
@@ -146,7 +183,7 @@ function drawPois() {
     }
   }, 120);
 }
-map.on('moveend', () => { if (layersOn.fuel || layersOn.stay) drawPois(); });
+map.on('moveend', () => { if (layersOn.wells || POI_LAYERS.some((k) => layersOn[k])) drawPois(); });
 for (const k of LAYERS) if (layersOn[k]) setLayer(k, true);
 function openPoi(layer, row) {
   const p = describePoi(layer, row);
@@ -716,11 +753,12 @@ function renderPlace(v) {
   if (loc.type !== 'nts' && where.nts) other.push(`NTS ${formatNTS(where.nts)}`);
   const near = state.rigs.map((r) => ({ r, d: distKm(p, r) })).filter((x) => x.d < 25).sort((a, b) => a.d - b.d).slice(0, 5);
   const d = state.me ? distKm(state.me, p) : null;
-  const name = v.well?.wells[0]?.name || v.poi?.name || g.label;
+  const name = v.well?.wells[0]?.name || v.fac?.[0]?.name || v.poi?.name || g.label;
+  const looking = v.wellLookup && `Looking for ${[v.wellLookup.wells && 'a well', v.wellLookup.fac && 'a facility'].filter(Boolean).join(' or ')} here…`;
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
-    ${v.well ? wellCard(v.well) : v.poi ? poiCard(v.poi) : ''}
-    ${v.wellLookup ? '<div class="note">Looking for a well here…</div>' : v.wellMiss ? `<div class="note">${esc(v.wellMiss)}</div>` : ''}
+    ${v.well ? wellCard(v.well) : ''}${v.fac ? facCard(v.fac, !!v.well) : ''}${!v.well && !v.fac && v.poi ? poiCard(v.poi) : ''}
+    ${looking ? `<div class="note">${looking}</div>` : v.wellMiss ? `<div class="note">${esc(v.wellMiss)}</div>` : ''}
     <div class="loc">${esc(g.label)}<small>${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)} of you` : ''}</small>
       ${other.map((o) => `<small>${esc(o)}</small>`).join('')}</div>
     ${g.exact === false ? '<div class="note">Estimated from the surrounding survey grid (outside Alberta’s published data).</div>' : ''}
@@ -741,25 +779,44 @@ function renderPlace(v) {
 
 // A tapped well pad (layers.js): every well at that surface spot.
 function wellCard(pad) {
-  const n = pad.wells.length, shown = pad.wells.slice(0, 6);
+  const n = pad.wells.length, shown = pad.wells.slice(0, 6), waiting = pad.wells.filter((w) => w.waiting).length;
   const src = pad.prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  const dates = (w) => [w.drilled && `drilled ${w.drilled}`, w.spud && `spud ${w.spud}`, w.released && `rig released ${w.released}`,
+    w.completed && `completed ${w.completed}`, !w.released && w.since && `status since ${w.since}`].filter(Boolean).map(esc).join(' · ');
   return `<div class="feature">
     <div class="kicker"><span class="swatch wells"></span>${n > 1 ? `${n} wells on this pad` : 'Well'} · ${pad.prov === 'ab' ? 'Alberta' : 'BC'}</div>
     <h2>${esc(pad.wells[0].name || pad.wells[0].id)}</h2>
+    ${waiting ? `<div class="tags"><span class="tag new">${waiting === n ? 'Drilled, not completed yet' : `${waiting} of ${n} drilled, not completed yet`}</span></div>` : ''}
     <ul class="wells">${shown.map((w) => `<li class="${w.gone ? 'gone' : ''}"><b>${esc(w.id)}</b> ${esc(w.status)}${w.detail ? ` · ${esc(w.detail)}` : ''}
-      <small>${esc(w.operator)}${w.drilled ? ` · drilled ${esc(w.drilled)}` : ''}${w.since ? ` · status since ${esc(w.since)}` : ''}</small></li>`).join('')}</ul>
+      <small>${esc(w.operator)}${dates(w) ? ` · ${dates(w)}` : ''}</small>${w.waiting ? '<small class="new">No completion on record yet</small>' : ''}</li>`).join('')}</ul>
     ${n > shown.length ? `<div class="hint">and ${n - shown.length} more on this pad</div>` : ''}
     <small class="src">Well data: ${src}. Check with the operator before you go.</small>
   </div>`;
 }
-// A tapped fuel stop or place to stay (OpenStreetMap).
+// Tapped facilities (layers.js): under a well card ("At this site"), or on their own.
+function facCard(list, underWell) {
+  const shown = list.slice(0, 6), prov = list[0].prov;
+  const src = prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch fac"></span>${underWell ? 'Facilities at this site' : list.length > 1 ? `${list.length} facilities here` : 'Facility'} · ${prov === 'ab' ? 'Alberta' : 'BC'}</div>
+    ${underWell ? '' : `<h2>${esc(list[0].name || list[0].type)}</h2>`}
+    <ul class="wells">${shown.map((f) => `<li><b>${esc(f.type)}</b> ${esc(f.id)}${f.status ? ` · ${esc(f.status)}` : ''}
+      <small>${esc(f.operator)}${f.since ? ` · ${prov === 'ab' ? 'licensed' : 'approved'} ${esc(f.since)}` : ''}</small>
+      ${f.sour ? `<small class="sour">${f.h2s ? `H₂S on record: up to ${esc(f.h2s)}%` : 'Sour gas (H₂S) on record'}. Follow the site’s H₂S plan.</small>` : ''}</li>`).join('')}</ul>
+    ${list.length > shown.length ? `<div class="hint">and ${list.length - shown.length} more here</div>` : ''}
+    <small class="src">Facility data: ${src}. Check with the operator before you go.</small>
+  </div>`;
+}
+// A tapped fuel stop, pullout or place to stay (OpenStreetMap; BC's rest area list).
 function poiCard(p) {
+  const from = p.bcRest ? 'From BC’s Ministry of Transportation rest area list.'
+    : `From OpenStreetMap${p.layer === 'fuel' ? '; diesel, DEF and hours where someone has added them' : ''}.`;
   return `<div class="feature">
     <div class="kicker"><span class="swatch ${p.layer}"></span>${esc(p.type)}</div>
     <h2>${esc(p.name)}</h2>
     ${p.bits.length ? `<div class="tags">${p.bits.map((b) => `<span class="tag">${esc(b)}</span>`).join('')}</div>` : ''}
     ${p.phone ? `<a class="btn wide" href="tel:${esc(p.phone.replace(/[^+\d]/g, ''))}">Call ${esc(p.phone)}</a>` : ''}
-    <small class="src">From OpenStreetMap${p.layer === 'fuel' ? '; diesel and hours where someone has added them' : ''}.
+    <small class="src">${from}
       ${p.osmUrl ? `<a href="${esc(p.osmUrl)}" target="_blank" rel="noopener">Wrong or closed? Fix it on OpenStreetMap</a>` : ''}</small>
   </div>`;
 }
@@ -767,9 +824,11 @@ function poiCard(p) {
 // ---------------------------------------------------------------- Map layers
 const LAYER_INFO = {
   grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
-  roads: ['Lease roads', 'Alberta’s access and facility roads, many of them missing from Google Maps.', 'Government of Alberta'],
-  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Tap one for its licence (UWI or WA number), operator and status.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
-  fuel: ['Fuel stops', 'Gas stations and truck stops. Tap one for diesel, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
+  roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
+  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  fuel: ['Fuel stops', 'Gas stations and truck stops. UFA, Co-op and cardlocks are the bigger dark dots. Tap one for diesel, DEF, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
+  stop: ['Pullouts and rest stops', 'Rest areas, highway service stops, pullouts, brake checks and chain-up areas. BC rest areas show toilets, room for big trucks and season.', 'OpenStreetMap · BC Ministry of Transportation (OGL-BC)'],
   stay: ['Places to stay', 'Hotels, motels, B&Bs, hostels, RV parks and campgrounds. Work camps aren’t on OpenStreetMap, so they don’t show.', 'OpenStreetMap'],
 };
 function renderLayers() {
@@ -784,8 +843,8 @@ function renderLayers() {
       <span class="swatch ${k}" aria-hidden="true"></span>
       <span class="lr-text"><b>${title}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
   }).join('')}</ul>
-    <p class="hint">Everything here is free public data. Well dots come straight from the governments’ map services;
-      fuel and places to stay load a few KB at a time for the area on screen.</p>
+    <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
+      fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
     ${footer()}
   </div>`;
   on('[data-back]', 'click', goBack);
@@ -1091,19 +1150,25 @@ async function autoPins(s, v, btn) {
     // Alberta's own road map has many lease roads OpenStreetMap lacks: load it alongside, use it if OSM alone falls short.
     const ab = inAlberta(s.lat, s.lon) || inAlberta(...start)
       ? fetchAbRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
+    // BC's oil and gas roads (BC Energy Regulator), the same way.
+    const bc = inBC(s.lat, s.lon) || inBC(...start)
+      ? fetchBcRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
     const { osm } = await fetchRoads(start, [s.lat, s.lon], total);
     clearInterval(tick);
     say('Following your steps…');
     await new Promise((r) => setTimeout(r, 30));   // let the label paint before the search runs
     let r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
     if (!r.ok) {
-      say('Checking Alberta’s lease-road map…');
-      const feats = await ab;
-      if (feats?.length) {
+      say('Checking the lease-road maps…');
+      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
+      if (abFeats?.length || bcFeats?.length) {
         await new Promise((ok) => setTimeout(ok, 30));
-        const merged = mergeRoads(osm, abToWays(feats));
+        let merged = { osm };
+        const from = [];
+        if (abFeats?.length) { merged = mergeRoads(merged.osm, abToWays(abFeats)); from.push('Alberta’s access-road map'); }
+        if (bcFeats?.length) { merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' }); from.push('the BC Energy Regulator’s road permits'); }
         const r2 = followDirections(buildGraph(merged.osm), typed, start, [s.lat, s.lon]);
-        if (r2.ok) r2.notes = ['Some roads came from Alberta’s access-road map (not on OpenStreetMap).', ...r2.notes];
+        if (r2.ok) r2.notes = [`Some roads came from ${from.join(' and ')} (not on OpenStreetMap).`, ...r2.notes];
         r = betterResult(r, r2);
       }
     }
@@ -1130,9 +1195,10 @@ async function offlineRoute(s, btn) {
   const line = v.auto?.line?.length ? v.auto.line : [...pins, [s.lat, s.lon]];
   const spots = [...pins, [s.lat, s.lon]];
   const street = routeTiles(line, { spots }).map(OSM_TILE);
-  const ab = spots.some(([la, lo]) => inAlberta(la, lo));
-  const extra = ab ? routeTiles(line, { zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
-    grid.getTileUrl(t), ...(map.hasLayer(leaseRoads) ? [leaseRoads.getTileUrl(t)] : [])]) : [];
+  const ab = spots.some(([la, lo]) => inAlberta(la, lo)), bc = spots.some(([la, lo]) => inBC(la, lo));
+  const roadsOn = map.hasLayer(leaseRoads);
+  const extra = ab || (bc && roadsOn) ? routeTiles(line, { zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
+    ...(ab ? [grid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
   let urls = [...street, ...extra];
   if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
   btn.disabled = true;
@@ -1295,9 +1361,10 @@ function renderPrivacy() {
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
-    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta (and, with the wells layer on, the BC Energy Regulator),
-      and road data from OpenStreetMap services,
-      so those servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
+    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta (and, with the lease roads, wells or facilities layers on,
+      the BC Energy Regulator), and road data from OpenStreetMap services (and, for routes in BC, the BC Energy Regulator).
+      Tapping the map with wells or facilities on asks those governments’ map services what is at that spot.
+      All of these servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
       which keep their usual short-lived server logs.</p>
     <h3>Contact</h3>
     <p>To have your email or anything you sent removed, or for any privacy question, email
@@ -1357,10 +1424,11 @@ map.on('click', (e) => {
     return render();
   }
   if (!state.gridReady) return;
-  const z = map.getZoom(), lookWells = layersOn.wells && z >= MIN_ZOOM.wells && navigator.onLine;
-  const v = { ...placeAt(lat, lng), wellLookup: lookWells };
+  const z = map.getZoom();
+  const look = { wells: layersOn.wells && z >= MIN_ZOOM.wells && navigator.onLine, fac: layersOn.fac && z >= MIN_ZOOM.fac && navigator.onLine };
+  const v = { ...placeAt(lat, lng), wellLookup: look.wells || look.fac ? look : null };
   go(v);   // (this starts flying in, so the tap size below uses the zoom they tapped at)
-  if (lookWells) findWellAt(v, lat, lng, z);
+  if (v.wellLookup) findOilfieldAt(v, lat, lng, z, look);
 });
 /** A place view at a point (the LSD around it, but navigating to the point itself). */
 function placeAt(lat, lon) {
@@ -1369,17 +1437,50 @@ function placeAt(lat, lon) {
   const g = locate(loc) || { lat, lon, label: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, exact: true };
   return { type: 'place', loc, g: { ...g, lat, lon, ring: g.ring }, query: `${lat.toFixed(5)},${lon.toFixed(5)}` };
 }
-/** Ask both provinces' services which wells are under the tap (a thumb's width), then show that pad. */
-async function findWellAt(v, lat, lon, zoom) {
+/** The drilled-not-completed dot (already on the map) within r metres of a point, if any: [lat, lon]. */
+function nearestNewWell(lat, lon, r) {
+  const k = Math.cos(lat * Math.PI / 180), max = (r / 111320) ** 2;
+  let best = null, bd = max;
+  for (const key of cellsFor(lat - 0.01, lon - 0.01, lat + 0.01, lon + 0.01)) {
+    const rows = poiCells.new.get(key);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const d = (row[0] - lat) ** 2 + ((row[1] - lon) * k) ** 2;
+      if (d < bd) { bd = d; best = [row[0], row[1]]; }
+    }
+  }
+  return best;
+}
+/**
+ * Ask the services of the province(s) the tap is in which wells and facilities are under it (a
+ * thumb's width), then show the nearer: a well pad (with any facility on the same site) or a facility.
+ */
+async function findOilfieldAt(v, lat, lon, zoom, look) {
   const metresPerPx = 40075016.7 * Math.cos(lat * Math.PI / 180) / 2 ** (zoom + 8);
-  const q = wellQueries(lat, lon, Math.max(15, 16 * metresPerPx));
-  const ask = (prov) => fetch(q[prov], { signal: AbortSignal.timeout(12000) }).then((r) => r.json()).then((j) => parseWells(prov, j)).catch(() => null);
-  const [ab, bc] = await Promise.all([ask('ab'), ask('bc')]);
+  const r = Math.max(15, 16 * metresPerPx);
+  // A tap on a green (drilled, not completed) dot means that pad, even if another well is a little nearer the finger.
+  const green = look.wells && nearestNewWell(lat, lon, r);
+  if (green) [lat, lon] = green;
+  const wq = wellQueries(lat, lon, r), fq = facilityQueries(lat, lon, r);
+  const inside = ([[s, w], [n, e]]) => lat >= s && lat <= n && lon >= w && lon <= e;
+  const ab = inside(AB_BOUNDS) && touchesAB(lat, lon, lat, lon), bc = inside(BC_BOUNDS) && touchesBC(lat, lon, lat, lon);
+  // undefined: not asked; null: asked, no answer
+  const get = (want, url) => (want ? fetch(url, { signal: AbortSignal.timeout(12000) }).then((x) => x.json()).then((j) => (j.error ? null : j)).catch(() => null) : undefined);
+  const answers = await Promise.all([get(look.wells && ab, wq.ab), get(look.wells && bc, wq.bc), get(look.wells && bc, wq.bcLife), get(look.fac && ab, fq.ab), get(look.fac && bc, fq.bc)]);
   if (state.view !== v) return;   // they've moved on
-  const pad = nearestPad([...(ab || []), ...(bc || [])], lat, lon);
-  v.wellLookup = false;
-  if (!pad) { v.wellMiss = ab === null && bc === null ? 'The well services didn’t answer. Try again in a bit.' : ''; return render(); }
-  Object.assign(v, placeAt(pad.lat, pad.lon), { wellLookup: false, well: pad });
+  const [abW, bcW, bcLife, abF, bcF] = answers;
+  const pad = nearestPad([...(abW ? parseWells('ab', abW) : []), ...(bcW ? addBcLife(parseWells('bc', bcW), bcLife) : [])], lat, lon);
+  const facs = nearestFacilities([...(abF ? parseFacilities('ab', abF) : []), ...(bcF ? parseFacilities('bc', bcF) : [])], lat, lon);
+  v.wellLookup = null;
+  const asked = [abW, bcW, abF, bcF].filter((x) => x !== undefined);
+  if (!pad && !facs.length) {
+    v.wellMiss = asked.length && asked.every((x) => x === null) ? 'The government map services didn’t answer. Try again in a bit.' : '';
+    return render();
+  }
+  // The pad if it's nearer the tap (or a facility sits on the same site, ~130 m: both show), else the facility.
+  const fac = facs[0], sameSite = pad && fac && nearness(fac, pad.lat, pad.lon) < 0.0012 ** 2;
+  const showPad = pad && (!fac || sameSite || nearness(pad, lat, lon) <= nearness(fac, lat, lon));
+  const at = showPad ? pad : fac;
+  Object.assign(v, placeAt(at.lat, at.lon), { wellLookup: null, well: showPad ? pad : null, fac: !showPad || sameSite ? facs : null });
   history.replaceState(history.state, '', `/#q=${encodeURIComponent(v.query)}`);
   render();
 }

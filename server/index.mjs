@@ -2,7 +2,8 @@
 //   GET /api/rigs      current rigs from Postgres, each with { fresh: { score, level, probablyMoved, reason } };
 //                      falls back to the bundled public/data/rigs.json when the database has nothing
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
-//   GET /api/places/<fuel|stay>/<lat>/<lon>   OpenStreetMap fuel or places to stay in one map square
+//   GET /api/places/<fuel|stop|stay|new>/<lat>/<lon>   fuel, pullouts, places to stay or drilled-not-completed
+//                      wells (server/newwells.mjs) in one map square
 //                      (server/places.mjs), for the map layers
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
@@ -113,7 +114,7 @@ async function placeCells(kind) {
 }
 
 async function api(req, res, path) {
-  const pl = path.match(/^\/api\/places\/(fuel|stay)\/(-?\d{1,3})\/(-?\d{1,3})$/);
+  const pl = path.match(/^\/api\/places\/(fuel|stop|stay|new)\/(-?\d{1,3})\/(-?\d{1,3})$/);
   if (pl) {
     const lat = +pl[2], lon = +pl[3];
     if (!cellInRange(lat, lon)) return json(req, res, 404, { error: 'outside Alberta and BC' });

@@ -46,10 +46,20 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   with no signal. That's zoom 11–15, plus zoom 16 at each turn and the site, at most 700 tiles, along with the Alberta grid.
   Satellite is not pre-fetched: Esri's terms don't allow offline saving outside ArcGIS, and OpenStreetMap's tile policy rules
   out bulk downloads at zoom 17+.
-- **Alberta lease roads**: the **Lease rds** layer draws the Government of Alberta's access and facility roads. That map has far
-  more lease and resource roads than OpenStreetMap (Gold Ck Rd: ~90 km vs 2 km). When 🧭 can't fit a route in Alberta on
-  OpenStreetMap alone, it adds those roads and keeps the better result. Roads OSM already has are skipped, but their Alberta
-  names are kept (`public/abroads.js`).
+- **Map layers** (the **Layers** button, `public/layers.js`): tick what to show over the rigs. All off except the grid; choices
+  are kept on the phone. Sources and licences: `docs/RESEARCH.md`.
+  - **Lease roads**: the Government of Alberta's access and facility roads and the BC Energy Regulator's oil and gas road
+    permits, in one style. Both have far more lease roads than OpenStreetMap (Gold Ck Rd: ~90 km vs 2 km; a Montney sample in BC:
+    102 of 224 km missing from OSM). When 🧭 can't fit a route on OpenStreetMap alone, it adds the province's roads (BC: not
+    winter roads) and keeps the better result. Roads OSM already has are skipped, but their Alberta names are kept
+    (`public/abroads.js`, `public/bcroads.js`).
+  - **Wells** (Alberta GeoView, BCER), with big green dots on wells drilled in the last 12 months with no completion on
+    record (a daily list on GoToRig's server, `server/newwells.mjs`). Tap a well for its pad: licence, operator, status, and in
+    BC spud / rig release / completion dates.
+  - **Facilities** (batteries, compressors, plants…; Alberta GeoView, BCER): red outline where the record lists sour gas (H₂S).
+  - **Fuel stops** (UFA, Co-op and cardlocks marked), **pullouts and rest stops** (with BC's highway rest areas) and **places to
+    stay**: OpenStreetMap, refreshed weekly, sent by map square (`server/places.mjs`).
+  - Each province's map pictures are only asked for on its side of the border, and nothing loads for a layer that's off.
 - **Clusters**: crowded rigs show as one numbered bubble (Leaflet.markercluster) until zoom 10, where names appear.
 - **Link previews**: on the GoToRig server, Share sends `/r/<rig>` and `/s/?t=…#share=…` links, which show a preview card in
   chats and then open the app. A site's notes and route stay in the `#share=` part, which browsers never send to a server.

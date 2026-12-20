@@ -108,6 +108,10 @@ try {
     && gpJson.items.length > 10 && gpJson.items.every((r) => r[0] >= 55 && r[0] < 56 && r[1] >= -120 && r[1] < -118) && /OpenStreetMap/.test(gpJson.source), `${gpJson.items?.length} items`);
   const stay = await (await fetch(`${base}/api/places/stay/53/-114`)).json();
   check('server: places to stay around Edmonton (hotels, motels…)', stay.items.length > 20 && stay.items.some((r) => r[2] === 'hotel'));
+  const nw = await (await fetch(`${base}/api/places/new/55/-122`)).json();
+  check('server: drilled-not-completed wells by square (Groundbirch / Montney), both regulators credited', nw.items.some((r) => r[2] === 'bc') && /BC Energy Regulator/.test(nw.source) && /Alberta/.test(nw.source), `${nw.items?.length} items`);
+  const stops = await (await fetch(`${base}/api/places/stop/49/-122`)).json();
+  check('server: pullouts on the Coquihalla / Hope square (brake checks, BC rest areas credited)', stops.items.some((r) => r[2] === 'brake') && stops.items.some((r) => /^bc\d+$/.test(r[6])) && /Ministry of Transportation/.test(stops.source), `${stops.items?.length} items`);
   const odd = await Promise.all(['/api/places/fuel/55/-119', '/api/places/fuel/70/-120', '/api/places/gold/55/-120', '/api/places/fuel/55/-120/x'].map((p) => fetch(base + p).then((r) => r.status)));
   check('server: places only for real Alberta / BC squares and layers', odd.every((x) => x === 404), odd.join());
   check('server: security policy allows the two well map services', /img-src[^;]*https:\/\/gis\.energy\.gov\.ab\.ca[^;]*https:\/\/geoweb-ags\.bc-er\.ca/.test(hd('content-security-policy'))

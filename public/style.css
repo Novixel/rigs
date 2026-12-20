@@ -289,6 +289,8 @@ body.kb-open.has-bar #map { top: 0; }
 .swatch.wells { background: #7c3aed; }
 .swatch.fuel { background: #1e88e5; }
 .swatch.stay { background: #e0428a; }
+.swatch.stop { background: #b45309; border-radius: 3px; }
+.swatch.fac { background: #0d9488; border-radius: 2px; }
 .swatch.grid { border-radius: 2px; background: transparent; border: 2px solid #c9a227; }
 .swatch.roads { border-radius: 2px; height: 4px; width: 16px; margin-top: 9px; border: 0; background: #e8862a; box-shadow: none; }
 .kicker .swatch { width: 11px; height: 11px; margin: 0 6px 0 0; vertical-align: -1px; }
@@ -305,3 +307,6 @@ body.kb-open.has-bar #map { top: 0; }
 .wells li small { display: block; color: var(--muted); font-size: 12.5px; }
 .wells li.gone b { color: var(--muted); }
 .feature .tags .tag { margin-left: 0; }
+.feature .tags .tag.new { border-color: #16a34a; color: #4ade80; }
+.wells li small.new { color: #4ade80; }
+.wells li small.sour { color: #fca5a5; font-weight: 600; }
