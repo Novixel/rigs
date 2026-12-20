@@ -3,7 +3,7 @@
 // last copy works with no signal; visited map tiles are kept for the field, and routes saved
 // for offline keep their tiles in their own cache (offline.js). Saved sites and
 // routes live in localStorage and never need the network.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles-2', SAVED = 'rigs-saved-tiles'; // prefixed: novixel.ca is shared with other apps
 const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'fresh.js', 'aliases.js', 'abroads.js', 'alerts.js', 'offline.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/markercluster/leaflet.markercluster.js', 'vendor/markercluster/MarkerCluster.css', 'icons/icon.svg', 'icons/icon-192.png',

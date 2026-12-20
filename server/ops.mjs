@@ -5,13 +5,19 @@
 //   1. carries out the review decisions in OPS_REVIEW, if any ("reject 3, approve 5");
 //      a correction already decided is left alone, so a repeat run changes nothing;
 //   2. prints the corrections still waiting (read them in the service's logs);
-//   3. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
-//      as backups/gotorig-YYYY-MM-DD.json.
+//   3. deletes the launch-news sign-ups listed in OPS_FORGET ("a@b.ca, c@d.ca"), for anyone who
+//      asks to be removed, and prints how many sign-ups there are;
+//   4. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
+//      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv.
 // Run it now from the dashboard (ops → Run now) or with Railway's run-cron.
 import { db, closeDb, migrate } from './db.mjs';
 import { parseActions, listSuggestions, decide, show } from './review.mjs';
 import { makeBackup, backupSummary } from './backup.mjs';
 import { bucketFromEnv, putObject } from './s3.mjs';
+import { emailList } from './supporter.mjs';
+
+/** The sign-up list as CSV (email,signed_up). */
+export const signupsCsv = (rows) => 'email,signed_up\n' + rows.map((r) => `${r.email},${new Date(r.created_at).toISOString()}`).join('\n') + (rows.length ? '\n' : '');
 
 async function main() {
   if (!db()) throw new Error('DATABASE_URL is not set.');
@@ -26,16 +32,30 @@ async function main() {
   const waiting = await listSuggestions(p);
   console.log(waiting.length ? `Corrections waiting (${waiting.length}):\n${waiting.map(show).join('\n')}` : 'Corrections waiting: none.');
 
+  const forget = emailList(process.env.OPS_FORGET);
+  if (forget.length) {
+    const gone = (await p.query('delete from signups where email = any($1) returning email', [forget])).rowCount;
+    console.log(`Removed ${gone} of ${forget.length} address${forget.length === 1 ? '' : 'es'} from the sign-up list. Clear OPS_FORGET now.`);
+  }
+  const signups = (await p.query('select email, created_at from signups order by created_at')).rows;
+  console.log(`Launch-news sign-ups: ${signups.length}`);
+
   const bucket = bucketFromEnv();
   const b = await makeBackup(p);
   if (bucket) {
     try {
       const r = await putObject(bucket, `backups/gotorig-${b.at.slice(0, 10)}.json`, JSON.stringify(b));
       console.log(`Backup saved: ${r.key} (${r.bytes} bytes; ${backupSummary(b)})`);
+      const c = await putObject(bucket, 'exports/signups.csv', signupsCsv(signups), 'text/csv');
+      console.log(`Sign-up list saved: ${c.key} (${signups.length})`);
     } catch (e) { problems++; console.error(`Backup NOT saved: ${e.message}`); }
   } else console.log(`No bucket set (S3_* variables), so no backup saved. Would have saved: ${backupSummary(b)}`);
   return problems;
 }
 
-main().then(async (problems) => { await closeDb(); process.exitCode = problems ? 1 : 0; },
-  async (e) => { console.error(e.message); await closeDb(); process.exitCode = 1; });
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().then(async (problems) => { await closeDb(); process.exitCode = problems ? 1 : 0; },
+    async (e) => { console.error(e.message); await closeDb(); process.exitCode = 1; });
+}

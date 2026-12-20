@@ -155,6 +155,23 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
   check('ops: unknown id says so', /No correction #9/.test((await decide(p, 9, 'reject')).message));
 }
 
+// ------------------------------------------------------------------ launch supporter bar
+{
+  const { supporterConfig, cleanEmail, cleanDonateUrl, emailList } = await import('../server/supporter.mjs');
+  check('supporter: on by default, off with SUPPORTER_BAR=off/0/false', supporterConfig({}).on && !supporterConfig({ SUPPORTER_BAR: 'off' }).on
+    && !supporterConfig({ SUPPORTER_BAR: '0' }).on && !supporterConfig({ SUPPORTER_BAR: ' False ' }).on && supporterConfig({ SUPPORTER_BAR: 'on' }).on);
+  check('supporter: Donate hidden until a link is set, https only', supporterConfig({}).donateUrl === null
+    && supporterConfig({ DONATE_URL: 'https://ko-fi.com/gotorig' }).donateUrl === 'https://ko-fi.com/gotorig'
+    && cleanDonateUrl('http://plain.example') === null && cleanDonateUrl('javascript:alert(1)') === null && cleanDonateUrl('https://a.ca/"x') === null);
+  check('supporter: sign-up only when the database is up', supporterConfig({}, true).signup && !supporterConfig({}, false).signup);
+  check('supporter: emails tidied, junk refused', cleanEmail(' Crew.Boss@Example.CA ') === 'crew.boss@example.ca' && cleanEmail('nope') === null
+    && cleanEmail('a@b') === null && cleanEmail('<x>@y.ca') === null && cleanEmail('a b@c.ca') === null && cleanEmail('x'.repeat(250) + '@y.ca') === null);
+  check('supporter: OPS_FORGET list', JSON.stringify(emailList('A@b.ca, junk; c@d.com a@b.ca')) === JSON.stringify(['a@b.ca', 'c@d.com']));
+  const { signupsCsv } = await import('../server/ops.mjs');
+  check('ops: sign-up list as CSV', signupsCsv([{ email: 'a@b.ca', created_at: new Date('2026-12-20T18:00:00Z') }]) === 'email,signed_up\na@b.ca,2026-12-20T18:00:00.000Z\n'
+    && signupsCsv([]) === 'email,signed_up\n');
+}
+
 // ------------------------------------------------------------------ moving from novixel.ca
 {
   const { encodeMove, decodeMove, mergeSites } = await import('../public/sites.js');

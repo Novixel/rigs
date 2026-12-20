@@ -1,5 +1,5 @@
 // Back up the data GoToRig can't rebuild: nicknames (aliases), crew corrections (suggestions),
-// approved rig spots (rig_overrides) and the ST1 licence memory (kv). Rig positions themselves
+// approved rig spots (rig_overrides), launch-news sign-ups (signups) and the ST1 licence memory (kv). Rig positions themselves
 // are rebuilt from the regulators by the next update, so they're left out.
 //
 //   DATABASE_URL=… npm run backup                    -> gotorig-backup-YYYY-MM-DD.json
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { db, closeDb, migrate } from './db.mjs';
 
 // table -> its unique key (for "skip rows that are already there")
-export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], kv: ['key'] };
+export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'] };
 
 /** The backup as an object: { app, version, at, tables: { name: rows } }. */
 export async function makeBackup(p) {

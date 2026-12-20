@@ -5,6 +5,7 @@
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey, corrections, ad } (ad: null unless ADS_ENABLED=1, see ads.mjs)
+//   POST /api/signup   launch news by email (supporter bar; see supporter.mjs)
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
@@ -17,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
-import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion } from './db.mjs';
+import { supporterConfig, cleanEmail } from './supporter.mjs';
+import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup } from './db.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
@@ -105,7 +107,7 @@ async function api(req, res, path) {
     const healthy = !dbReady || (!failing && !stale);
     return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
   }
-  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd() });
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady) });
   return json(req, res, 404, { error: 'not found' });
 }
 
@@ -115,9 +117,9 @@ async function api(req, res, path) {
 // stored), and Cloudflare Turnstile when TURNSTILE_SECRET is set.
 const SALT = Math.random().toString(36);
 const recent = new Map();   // hash -> [times]
-function limited(req) {
+function limited(req, kind = 'fix') {
   const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-  const k = createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
+  const k = kind + createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
   const now = Date.now(), list = (recent.get(k) || []).filter((t) => now - t < 864e5);
   if (recent.size > 5000) recent.clear();
   if (list.length >= 6) return true;
@@ -152,6 +154,22 @@ async function suggestion(req, res) {
   if (error) return json(req, res, 400, { error });
   const id = await addSuggestion(x);
   return json(req, res, 201, { ok: true, id });
+}
+
+// ------------------------------------------------------------------ launch news sign-ups (supporter bar)
+async function signup(req, res) {
+  if (!supporterConfig(process.env).on) return json(req, res, 404, { error: 'not found' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  if (!dbReady) return json(req, res, 503, { error: 'Sign-up isn’t available right now. Please try again later.' });
+  let b;
+  try { b = await readJson(req, 1024); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  if (b.website) return json(req, res, 200, { ok: true });   // honeypot
+  const email = cleanEmail(b.email);
+  if (!email) return json(req, res, 400, { error: 'That email address doesn’t look right.' });
+  if (limited(req, 'signup')) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+  if (!(await turnstileOk(b.turnstile, req))) return json(req, res, 403, { error: 'Please complete the check and try again.' });
+  const added = await addSignup(email);
+  return json(req, res, added ? 201 : 200, { ok: true, already: !added });
 }
 
 // ------------------------------------------------------------------ link previews
@@ -189,6 +207,7 @@ const server = createServer(async (req, res) => {
     let path, url;
     try { url = new URL(req.url, 'http://x'); path = decodeURIComponent(url.pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
     if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
+    if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     if (path.startsWith('/api/')) return await api(req, res, path);
     const rig = path.match(/^\/r\/([A-Za-z0-9._-]{1,40})\/?$/);

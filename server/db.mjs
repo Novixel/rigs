@@ -83,6 +83,10 @@ create table if not exists rig_overrides (         -- approved "the rig is actua
   note        text not null default '',
   created_at  timestamptz not null default now()
 );
+create table if not exists signups (               -- launch news by email (the supporter bar): the address and when, nothing else
+  email       text primary key,
+  created_at  timestamptz not null default now()
+);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,
@@ -166,6 +170,11 @@ export async function lastRuns(n = 5) {
 }
 
 /** Store a crew correction as pending. Returns its id. */
+/** Store a sign-up. Resolves to true when new, false when the address was already on the list. */
+export async function addSignup(email) {
+  return (await db().query('insert into signups (email) values ($1) on conflict (email) do nothing returning email', [email])).rowCount === 1;
+}
+
 export async function addSuggestion(x) {
   return (await db().query(`insert into suggestions (kind, rig_id, lat, lon, alias, canonical, region, note)
     values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,

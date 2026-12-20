@@ -174,8 +174,9 @@ async function loadData() {
   if (state.server) {
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
-      if (c.ad && (state.view.type === 'list' || state.view.type === 'rig') && document.activeElement !== q) render();
-    }).catch(() => {});
+      showSupporter();
+      if ((c.ad || c.supporter?.on || state.view.type === 'signup') && (state.view.type === 'list' || state.view.type === 'rig' || state.view.type === 'signup') && document.activeElement !== q) render();
+    }).catch(() => { state.config = state.config || {}; if (state.view.type === 'signup') render(); });
   }
 }
 // Once per data update: tell the crew when a rig they saved has gone to a new well.
@@ -358,6 +359,7 @@ function go(view, { push = true } = {}) {
     const h = view.type === 'rig' ? `#rig=${encodeURIComponent(view.id)}`
       : view.type === 'place' ? `#q=${encodeURIComponent(view.query)}`
         : view.type === 'sites' ? '#sites'
+          : view.type === 'signup' ? '#signup'
           : view.type === 'site' && !view.shared ? `#site=${encodeURIComponent(view.id)}` : '#';
     if (location.hash !== h) history.pushState(null, '', h === '#' ? location.pathname + location.search : h);
   }
@@ -374,6 +376,7 @@ function route() {
   const h = decodeURIComponent(raw);
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
+  if (h === 'signup') return go({ type: 'signup' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
@@ -408,6 +411,7 @@ function render() {
   if (v.type === 'rig') return renderRig(state.byId.get(v.id));
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
+  if (v.type === 'signup') return renderSignup();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -440,10 +444,14 @@ function renderList() {
   if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
   html += '<ul class="list">' + hits.slice(0, 150).map(rigItem).join('') + '</ul>';
   if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
+  if (supporter()?.on && !signedUp() && localStorage.getItem(BAR_KEY)) {
+    html += '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>';
+  }
   html += footer({ card: true, ad: true });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
+  on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
   on('[data-refresh]', 'click', (b) => refresh(b));
   on('[data-filter]', 'click', (b) => {
     state.filter = state.filter === b.dataset.filter ? 'all' : b.dataset.filter;
@@ -1037,6 +1045,85 @@ function flyTo(p, z) {
   const near = map.getZoom() >= z - 3 && map.getBounds().pad(0.5).contains(target);
   if (near) map.flyTo(target, z, { duration: 0.5 });
   else map.setView(target, z, { animate: false });
+}
+
+// ---------------------------------------------------------------- launch supporter bar
+// A slim bar across the top for the launch (server/supporter.mjs: SUPPORTER_BAR=off turns it off,
+// DONATE_URL shows the Donate button). The map and everything else move down below it, so it
+// covers nothing; it hides while the keyboard is up. Closing it is remembered on this phone.
+const BAR_KEY = 'gotorig-supporter-v1', SIGNED_KEY = 'gotorig-signed-up';
+const supporter = () => state.config?.supporter || null;
+const signedUp = () => !!localStorage.getItem(SIGNED_KEY);
+const donateUrl = () => (/^https:\/\//i.test(supporter()?.donateUrl || '') ? supporter().donateUrl : '');
+function showSupporter() {
+  const sp = supporter();
+  let bar = $('#supporter');
+  const want = !!(sp?.on && !signedUp() && !localStorage.getItem(BAR_KEY));
+  if (want && !bar) {
+    bar = Object.assign(document.createElement('div'), { id: 'supporter', className: 'supporter' });
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'GoToRig launch');
+    bar.innerHTML = `<span class="sb-text"><b>GoToRig is free.</b> <span class="sb-more">Be one of the first to hear when it launches.</span></span>
+      <button type="button" class="sb-btn" data-sb-signup>Sign up</button>
+      ${donateUrl() ? `<a class="sb-btn sb-donate" href="${esc(donateUrl())}" target="_blank" rel="noopener">♥ Donate</a>` : ''}
+      <button type="button" class="sb-close" data-sb-close aria-label="Close this bar">✕</button>`;
+    document.body.prepend(bar);
+    bar.querySelector('[data-sb-signup]').addEventListener('click', () => { hideKeyboard(); go({ type: 'signup' }); });
+    bar.querySelector('[data-sb-close]').addEventListener('click', () => { localStorage.setItem(BAR_KEY, new Date().toISOString()); showSupporter(); render(); });
+  }
+  if (!want && bar) bar.remove();
+  document.body.classList.toggle('has-bar', want);
+  map.invalidateSize();
+}
+
+function renderSignup() {
+  const sp = supporter();
+  // Opened straight from a link (gotorig.ca/#signup): wait for the server's settings first.
+  if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
+  if (!sp?.on) return go({ type: 'list' }, { push: false });
+  const done = signedUp();
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>Be one of the first</h2>
+    <p class="lead">GoToRig is free for rig crews: find rigs, save your sites and routes, and get there. Leave your email and we’ll
+      tell you when it launches and when something big is added.</p>
+    ${done ? '<div class="note good">✓ You’re on the list. Thanks for being one of the first!</div>' : `
+    <form class="signup" data-signup novalidate>
+      <label class="field">Email<input name="email" type="email" inputmode="email" autocomplete="email" maxlength="254" required placeholder="you@example.com"></label>
+      <input name="website" tabindex="-1" autocomplete="off" aria-hidden="true" class="hp">
+      <div class="ts"></div>
+      <button class="btn primary wide" type="submit" ${sp.signup ? '' : 'disabled'}>Sign me up</button>
+    </form>`}
+    <p class="hint">Only for GoToRig news: a few emails a year. Never shared or sold, no tracking. Reply to any of them to be taken off the list.</p>
+    ${donateUrl() ? `<a class="btn wide" href="${esc(donateUrl())}" target="_blank" rel="noopener">♥ Donate to keep GoToRig free</a>` : ''}
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
+  const form = panel().querySelector('[data-signup]');
+  if (!form) return;
+  botCheck(form.querySelector('.ts')).then((id) => { if (id != null) form.dataset.ts = id; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('[type=submit]');
+    const email = form.email.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { toast('That email address doesn’t look right.', 3500); form.email.focus(); return; }
+    hideKeyboard();
+    btn.disabled = true; btn.textContent = 'Signing you up…';
+    try {
+      const id = form.dataset.ts;
+      const r = await fetch('api/signup', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, website: form.website.value, turnstile: id != null ? globalThis.turnstile?.getResponse(id) : undefined }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
+      localStorage.setItem(SIGNED_KEY, new Date().toISOString());
+      toast(j.already ? 'You were already on the list. Thanks!' : 'You’re on the list. Thanks!', 4000);
+      showSupporter();
+      render();
+    } catch (err) {
+      toast(navigator.onLine ? err.message : 'No signal. Try again when you have some.', 5000);
+      btn.disabled = false; btn.textContent = 'Try again';
+    }
+  });
 }
 
 // GoToRig is hosted on Railway. The card is a plain link with the owner's referral code: no

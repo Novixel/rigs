@@ -82,6 +82,10 @@ try {
   check('server: corrections need the database', (await post(JSON.stringify({ kind: 'road-name', alias: 'a', canonical: 'b' }))).status === 503);
   check('server: POST only on /api/suggestions', (await fetch(`${base}/api/aliases`, { method: 'POST' })).status === 405);
   check('server: deploy check /api/ready answers', (await fetch(`${base}/api/ready`)).status === 200);
+  check('server: supporter bar on by default, no donate link, no sign-up without a database', cfg.supporter?.on === true && cfg.supporter.donateUrl === null && cfg.supporter.signup === false, JSON.stringify(cfg.supporter));
+  const su = (body) => fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  check('server: sign-up needs the database', (await su(JSON.stringify({ email: 'a@b.ca' }))).status === 503);
+  check('server: sign-up takes JSON only', (await fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'a@b.ca' })).status === 415);
   check('server: sw.js and fresh.js served as JS', /javascript/.test((await fetch(`${base}/sw.js`)).headers.get('content-type')) && (await fetch(`${base}/fresh.js`)).ok);
 } catch (e) {
   check('server responded', false, e.message + '\n' + out);

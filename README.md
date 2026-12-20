@@ -136,6 +136,25 @@ source in Railway builds the latest `main`.
 A backup file can be put back with `npm run backup -- restore <file>`, run from inside the project (download it from the
 bucket first).
 
+### The launch supporter bar (on)
+
+For the launch there's a slim bar across the very top: "GoToRig is free. Be one of the first to hear when it launches",
+with a **Sign up** button and a ✕. It isn't a pop-up. The map, search box and panel all move down below it, so it covers
+nothing, and it hides while the keyboard is up. Closing it is remembered on that phone; the rig list then shows a quiet
+"Get GoToRig launch news" button instead. Signing up also hides it for good (`server/supporter.mjs`).
+
+- **Turn it off:** set `SUPPORTER_BAR=off` on the web service. The bar, the sign-up page and `/api/signup` all go away;
+  the addresses already collected stay in the database.
+- **Donate button:** hidden until the web service has `DONATE_URL` set to an `https://` link (for example a Stripe
+  Payment Link, Ko-fi or PayPal.Me). It then shows in the bar and on the sign-up page.
+- **Where the emails go:** the `signups` table in Postgres (address and date, nothing else: no IP, no device, no
+  tracking). Each daily ops run logs how many there are, writes the list to the backups bucket as
+  `exports/signups.csv`, and includes it in the nightly backup.
+- **Taking someone off:** put their address in ops' `OPS_FORGET` variable (comma-separated), run ops, then clear it.
+  The sign-up page promises that a reply to any email gets someone removed.
+- Sign-ups are limited to 6 a day per connection (counted in memory with a salted hash, never stored) and use the same
+  bot check as corrections when Turnstile is set up.
+
 ### The ad slot (off)
 
 There's one small ad slot, at the bottom of the rig list and of a rig's page. It is never over the map or the Navigate bar,
