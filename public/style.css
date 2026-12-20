@@ -231,3 +231,12 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
 .hc-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .hc-text small { color: var(--muted); font-size: 12px; line-height: 1.35; }
 .hc-go { margin-left: auto; font-size: 22px; color: var(--muted); }
+
+/* the one ad slot (off by default): quiet, in the panel's flow, clearly labelled */
+.adslot { display: flex; align-items: center; gap: 12px; margin: 16px 0 4px; padding: 10px 12px; min-height: 44px;
+  border: 1px solid var(--line); border-radius: 12px; text-decoration: none; color: var(--text); background: #ffffff05; }
+.adslot img { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; }
+.ad-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ad-text b { font-size: 15px; }
+.ad-text small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.ad-label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }

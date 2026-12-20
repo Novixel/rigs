@@ -128,25 +128,35 @@ DATABASE_URL=… npm run review -- reject 12
 DATABASE_URL=… npm run backup                 # gotorig-backup-YYYY-MM-DD.json
 ```
 
-## The old static copy (GitHub Pages)
+### The ad slot (off)
 
-Live at **https://novixel.ca/rigs/**: GitHub repo `Novixel/rigs`, served as a GitHub Pages project site under
-the `novixel.github.io` custom domain. All paths in the app are relative, so it works from any subfolder.
+There's one small ad slot, at the bottom of the rig list and of a rig's page. It is never over the map or the Navigate bar,
+and never a pop-up. It is **off** unless the web service has `ADS_ENABLED=1`. When on, it shows:
 
-`.github/workflows/deploy.yml` runs daily at 16:37 UTC, after AER (~00:00 and ~07:00 UTC) and BC (~16:00 UTC)
-have published. It also runs on every push and on demand from the Actions tab. It tests, rebuilds `rigs.json`, commits it
-(that gives a day-by-day rig history and stops GitHub from disabling the schedule after 60 quiet days), and
-deploys `public/`. One-time setup: **Settings → Pages → Source: GitHub Actions**.
+- the house ad in `public/ads/house.json` (it asks workwear and gear sellers to get in touch at `ads@gotorig.ca`; set that
+  address up, or change the link, before turning ads on), or
+- a sold ad from the `AD_JSON` variable, which you can change in Railway without a deploy, for example:
+  `{"title":"Winter FR coveralls 20% off","text":"At the Grande Prairie store","link":"https://…","image":"ads/fr-gear.webp","sponsor":"…"}`.
+  Put the image in `public/ads/` (56×56 px shown, so 112×112 for sharp phones).
 
-**Current state (2026-12-13):** GitHub Actions is blocked on the account by a billing lock, so Pages is set to
-*Deploy from a branch* → `gh-pages` / root instead, and that branch holds a copy of `public/`. To refresh the data by hand:
+There's no ad network, no script and no click counting. The image must be one of our own files, so showing an ad tells no
+one else that a phone looked at it. A sold ad is always labelled "Ad", and the link opens with `rel="sponsored"`
+(`server/ads.mjs`).
 
-```sh
-npm run publish:pages   # rebuild rigs.json, commit to main, push public/ to gh-pages
-```
+## The old static copy (novixel.ca/rigs, GitHub Pages)
 
-Once billing is fixed, switch back to the automatic daily workflow:
-`gh api -X PUT repos/Novixel/rigs/pages -f build_type=workflow`, then run the workflow once from the Actions tab.
+**https://novixel.ca/rigs/** is the original static app: repo `Novixel/rigs`, branch `gh-pages`, under the
+`novixel.github.io` custom domain. It still runs the old version and is left as it is while GoToRig is in beta.
+
+When GoToRig takes over, `npm run publish:pages` replaces that branch with `pages-redirect/`. The redirect page:
+
+- sends visitors to https://gotorig.ca, keeping `#rig=` / `#q=` / `#share=` links working;
+- brings their saved sites with them once, in the link's `#import=` part (each website has its own browser storage);
+- clears the old app's offline copy from their phone. It removes only the `rigs-*` caches, since novixel.ca is shared with
+  other apps.
+
+`.github/workflows/deploy.yml` (Pages from Actions) is from the static days. It is blocked by the account's billing lock and
+not needed any more. Remove it, or don't switch Pages back to Actions, or it would publish `public/` over the redirect.
 
 ## Caveats
 

@@ -95,6 +95,18 @@ export function decodeShare(code) {
   try { return cleanSite(JSON.parse(b64url.dec(code))); } catch { return null; }
 }
 
+// Moving house: the old novixel.ca/rigs page sends its saved sites to gotorig.ca in the link's
+// #import= part (never sent to a server), since each website keeps its own browser storage.
+export function encodeMove(sites) {
+  const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, sites }));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export function decodeMove(code) {
+  try { const j = JSON.parse(b64url.dec(code)); return Array.isArray(j?.sites) ? j.sites : null; } catch { return null; }
+}
+
 // ------------------------------------------------------------------ routes
 // Distances in typed directions: "60 km", "7.5km", "800 m". A number glued to a letter
 // (e.g. the 5 in "W5M") is not a distance.

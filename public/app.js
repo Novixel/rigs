@@ -5,7 +5,7 @@ import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './sea
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
-  directionsWarnings, parseLandmark,
+  directionsWarnings, parseLandmark, decodeMove,
 } from './sites.js';
 import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
 import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
@@ -171,7 +171,12 @@ async function loadData() {
   drawRigs();
   route();
   announceMoves();
-  if (state.server) fetch('api/config').then((r) => r.json()).then((c) => { state.config = c; }).catch(() => {});
+  if (state.server) {
+    fetch('api/config').then((r) => r.json()).then((c) => {
+      state.config = c;
+      if (c.ad && (state.view.type === 'list' || state.view.type === 'rig') && document.activeElement !== q) render();
+    }).catch(() => {});
+  }
 }
 // Once per data update: tell the crew when a rig they saved has gone to a new well.
 let announced = '';
@@ -370,6 +375,18 @@ function route() {
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
+  if (raw.startsWith('import=')) {
+    const incoming = decodeMove(raw.slice(7));
+    history.replaceState(null, '', location.pathname + location.search);   // don't import twice on reload
+    if (incoming) {
+      const { list, added, updated } = mergeSites(state.sites, incoming);
+      state.sites = list;
+      persist();
+      toast(added || updated ? `Welcome to GoToRig! Brought over ${added + updated} saved site${added + updated === 1 ? '' : 's'} from novixel.ca.` : 'Welcome to GoToRig!', 6000);
+      if (added || updated) return go({ type: 'sites' }, { push: false });
+    }
+    return go({ type: 'list' }, { push: false });
+  }
   if (raw.startsWith('share=')) {
     const s = decodeShare(raw.slice(6));
     if (s) return go({ type: 'site', id: s.id, shared: s }, { push: false });
@@ -423,7 +440,7 @@ function renderList() {
   if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
   html += '<ul class="list">' + hits.slice(0, 150).map(rigItem).join('') + '</ul>';
   if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
-  html += footer({ card: true });
+  html += footer({ card: true, ad: true });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
@@ -565,7 +582,7 @@ function renderRig(r) {
     ${earlier.length ? `<h3>Earlier activity</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
       <span class="dot ${freshness(h.date)}"></span><span class="main"><div class="sub" style="color:var(--text)">${esc(h.loc || '')}</div>
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
-    ${footer()}
+    ${footer({ ad: true })}
     ${navBar(gmapsNav(p))}
   </div>`;
   bindActions(`${r.name} — ${r.loc}`, {
@@ -1029,9 +1046,20 @@ const hostCard = () => `<a class="hostcard" href="${REFERRAL}" target="_blank" r
     <span class="hc-logo" aria-hidden="true">🚂</span>
     <span class="hc-text"><b>GoToRig runs on Railway</b><small>Building an app of your own? Sign up with our referral link: it helps keep GoToRig free.</small></span>
     <span class="hc-go" aria-hidden="true">›</span></a>`;
-function footer({ card = false } = {}) {
+// One small ad slot (server/ads.mjs): off unless the server turns it on. Shown at the bottom of
+// the rig list and of a rig's page, in the panel's flow: never over the map or the Navigate bar,
+// never a pop-up. A plain link and our own image file: no ad network, no tracking, no counting.
+function adSlot() {
+  const a = state.config?.ad;
+  if (!a?.title || !/^(https:|mailto:)/i.test(a.link || '')) return '';
+  return `<a class="adslot" href="${esc(a.link)}" target="_blank" rel="sponsored noopener noreferrer">
+    ${a.image ? `<img src="${esc(a.image)}" alt="" width="56" height="56" loading="lazy">` : ''}
+    <span class="ad-text"><span class="ad-label">${esc(a.label || 'Ad')}${a.sponsor ? ' · ' + esc(a.sponsor) : ''}</span>
+      <b>${esc(a.title)}</b>${a.text ? `<small>${esc(a.text)}</small>` : ''}</span></a>`;
+}
+function footer({ card = false, ad = false } = {}) {
   const m = state.meta;
-  return `${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  return `${ad ? adSlot() : ''}${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }

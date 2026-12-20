@@ -77,7 +77,7 @@ try {
   const sh = await (await fetch(`${base}/s/?t=${encodeURIComponent('<script>x</script> Pad 7')}&l=7-22-68-6%20W6`)).text();
   check('server: /s/ site preview, escaped, keeps #share for the app', sh.includes('&lt;script&gt;x&lt;/script&gt; Pad 7') && !sh.includes('<script>x') && sh.includes("startsWith('#share=')"));
   const cfg = await (await fetch(`${base}/api/config`)).json();
-  check('server: /api/config (no Turnstile key, no corrections without a database)', cfg.turnstileSiteKey === null && cfg.corrections === false);
+  check('server: /api/config (no Turnstile key, no corrections without a database, ads off)', cfg.turnstileSiteKey === null && cfg.corrections === false && cfg.ad === null);
   const post = (body, ct = 'application/json') => fetch(`${base}/api/suggestions`, { method: 'POST', headers: { 'content-type': ct }, body });
   check('server: corrections need the database', (await post(JSON.stringify({ kind: 'road-name', alias: 'a', canonical: 'b' }))).status === 503);
   check('server: POST only on /api/suggestions', (await fetch(`${base}/api/aliases`, { method: 'POST' })).status === 405);

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The rig finder is now GoToRig</title>
+  <meta name="robots" content="noindex">
+  <link rel="canonical" href="https://gotorig.ca/">
+  <meta http-equiv="refresh" content="3;url=https://gotorig.ca/">
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f1115; color: #eef0f4;
+      font: 17px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
+    a { display: inline-block; margin-top: 18px; padding: 14px 22px; min-height: 44px; box-sizing: border-box; border-radius: 12px;
+      background: #ff7a1a; color: #0f1115; font-weight: 700; text-decoration: none; }
+    small { display: block; margin-top: 14px; color: #9aa3b2; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>The rig finder moved to GoToRig</h1>
+    <p>Same app, new home: <b>gotorig.ca</b>. Taking you there…</p>
+    <a id="go" href="https://gotorig.ca/">Open GoToRig</a>
+    <small id="note"></small>
+  </main>
+  <script>
+    // Saved sites live in this browser for this website only, so carry them over in the link's
+    // #import= part (it never reaches a server). Once only: after that, gotorig.ca has them.
+    (function () {
+      var target = 'https://gotorig.ca/', hash = location.hash, moved = 0;
+      try {
+        var raw = localStorage.getItem('rigs-sites-v1'), sites = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(sites) && sites.length && !localStorage.getItem('rigs-moved-to-gotorig')) {
+          var bytes = new TextEncoder().encode(JSON.stringify({ v: 1, sites: sites })), bin = '';
+          for (var i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          hash = '#import=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          localStorage.setItem('rigs-moved-to-gotorig', new Date().toISOString());
+          moved = sites.length;
+        }
+      } catch (e) { /* storage blocked: just go */ }
+      var url = target + (hash || '');
+      document.getElementById('go').href = url;
+      if (moved) document.getElementById('note').textContent = 'Bringing your ' + moved + ' saved site' + (moved === 1 ? '' : 's') + ' with you.';
+      location.replace(url);
+    })();
+    // Retire the old app's offline copy on this phone.
+    if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { if (/\/rigs\/$/.test(r.scope)) r.unregister(); }); });
+  </script>
+</body>
+</html>

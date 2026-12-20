@@ -4,7 +4,7 @@
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
-//   GET /api/config    { turnstileSiteKey } for the correction form
+//   GET /api/config    { turnstileSiteKey, corrections, ad } (ad: null unless ADS_ENABLED=1, see ads.mjs)
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
@@ -16,6 +16,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { cleanSuggestion, text } from './suggest.mjs';
+import { currentAd } from './ads.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion } from './db.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
@@ -104,7 +105,7 @@ async function api(req, res, path) {
     const healthy = !dbReady || (!failing && !stale);
     return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
   }
-  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady });
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd() });
   return json(req, res, 404, { error: 'not found' });
 }
 
@@ -180,7 +181,7 @@ async function rigPreview(req, res, id) {
   const r = data.rigs.find((x) => x.id === id);
   if (!r) return previewPage(req, res, { title: 'Rig not found', desc: 'Find a rig in Alberta or BC on GoToRig.', hash: '' });
   const op = String(r.operator || '').replace(/\b(inc|ltd|ulc|corp|corporation|limited)\b\.?/gi, '').trim();
-  const desc = [r.loc, `${r.activity}, ${r.fresh?.ageDays ?? '?'} d ago`, r.fresh?.probablyMoved ? 'probably moved since' : ''].filter(Boolean).join(' · ');
+  const desc = [r.loc, `${r.activity}, ${r.fresh ? Math.round(r.fresh.ageDays) : '?'} d ago`, r.fresh?.probablyMoved ? 'probably moved since' : ''].filter(Boolean).join(' · ');
   previewPage(req, res, { title: `${r.name}${op ? ' · ' + op : ''}`, desc, hash: `#rig=${encodeURIComponent(r.id)}` });
 }
 const server = createServer(async (req, res) => {

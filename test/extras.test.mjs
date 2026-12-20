@@ -105,5 +105,30 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
     && aliasFromSuggestion({ kind: 'rig-location' }) === null;
 })());
 
+// ------------------------------------------------------------------ the ad slot
+{
+  const { cleanAd, currentAd } = await import('../server/ads.mjs');
+  check('ads: off unless ADS_ENABLED', currentAd({}) === null && currentAd({ ADS_ENABLED: '0', AD_JSON: '{"title":"x","link":"https://a.ca"}' }) === null);
+  const house = currentAd({ ADS_ENABLED: '1' });
+  check('ads: on with nothing sold = the house ad (our own image)', house && house.label === 'GoToRig' && house.image === 'ads/house.svg' && /^mailto:/.test(house.link), JSON.stringify(house));
+  const sold = currentAd({ ADS_ENABLED: 'true', AD_JSON: JSON.stringify({ title: 'Winter FR coveralls 20% off', text: 'At the Grande Prairie store', link: 'https://example.ca/fr', image: 'ads/fr-gear.webp', sponsor: 'Example Workwear' }) });
+  check('ads: a sold ad from AD_JSON, labelled "Ad"', sold && sold.label === 'Ad' && sold.sponsor === 'Example Workwear' && sold.image === 'ads/fr-gear.webp');
+  check('ads: no outside images (they could track), no javascript: links, bad JSON falls back to the house ad',
+    cleanAd({ title: 't', link: 'https://a.ca', image: 'https://tracker.example/pixel.gif' }).image === null
+    && cleanAd({ title: 't', link: 'javascript:alert(1)' }) === null && cleanAd({ title: 't', link: 'http://plain.ca' }) === null
+    && currentAd({ ADS_ENABLED: '1', AD_JSON: '{nope' })?.label === 'GoToRig');
+}
+
+// ------------------------------------------------------------------ moving from novixel.ca
+{
+  const { encodeMove, decodeMove, mergeSites } = await import('../public/sites.js');
+  const many = Array.from({ length: 300 }, (_, i) => cleanSite({ name: `Lease ${i} – é`, lat: 55 + i / 1000, lon: -118, notes: 'gate 1234\n'.repeat(40) }));
+  const code = encodeMove(many);
+  const back = decodeMove(code);
+  check('move: 300 sites with notes survive the trip in the link (no stack overflow)', back?.length === 300 && back[299].name === 'Lease 299 – é' && /^[A-Za-z0-9_-]+$/.test(code));
+  check('move: merged into what is already there, nothing lost', mergeSites([many[0]], back).list.length === 300);
+  check('move: a damaged link imports nothing', decodeMove('not-base64!') === null && decodeMove(encodeMove({})) === null);
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);
