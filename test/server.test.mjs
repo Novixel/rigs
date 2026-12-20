@@ -64,12 +64,13 @@ try {
   check('server: serves the app', page.ok && /<title>GoToRig: find drilling rigs in Alberta and BC<\/title>/.test(html) && page.headers.get('cache-control') === 'no-cache');
   const hd = (k) => page.headers.get(k) || '';
   check('server: security headers (CSP, HSTS, no framing, nosniff, permissions)', /default-src 'self'/.test(hd('content-security-policy')) && /frame-ancestors 'none'/.test(hd('content-security-policy'))
-    && !/cloudflareinsights|google/.test(hd('content-security-policy')) && /max-age=\d+/.test(hd('strict-transport-security')) && hd('x-frame-options') === 'DENY'
+    && !/google/.test(hd('content-security-policy')) && /script-src [^;]*https:\/\/static\.cloudflareinsights\.com/.test(hd('content-security-policy')) && /max-age=\d+/.test(hd('strict-transport-security')) && hd('x-frame-options') === 'DENY'
     && hd('x-content-type-options') === 'nosniff' && /geolocation=\(self\)/.test(hd('permissions-policy')), hd('content-security-policy'));
   check('server: home page SEO: description, canonical, social preview, structured data', /<meta name="description" content="Free rig locator/.test(html)
     && html.includes('<link rel="canonical" href="https://gotorig.ca/">') && html.includes('og:image" content="https://gotorig.ca/icons/social.png"')
     && html.includes('twitter:card" content="summary_large_image"') && /"@type":"WebApplication"/.test(html) && /<h1>Find drilling rigs in Alberta and BC<\/h1>/.test(html));
-  check('server: no analytics or tag on the page', !/googletagmanager|gtag\(|google-analytics|cloudflareinsights/.test(html));
+  check('server: no Google tag or other analytics on the page (Cloudflare adds its own counter at the edge)', !/googletagmanager|gtag\(|google-analytics|cloudflareinsights/.test(html));
+  check('server: the home page links the privacy section', html.includes('href="/#privacy"'));
   const robots = await (await fetch(`${base}/robots.txt`)).text();
   check('server: robots.txt allows the site, keeps out /api/, points at the sitemap', /User-agent: \*/.test(robots) && /Disallow: \/api\//.test(robots) && /Sitemap: https:\/\/gotorig\.ca\/sitemap\.xml/.test(robots));
   const sm = await fetch(`${base}/sitemap.xml`), smx = await sm.text();

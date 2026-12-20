@@ -271,3 +271,7 @@ body.kb-open.has-bar #map { top: 0; }
 .intro a { color: var(--accent); }
 
 .btn .ico { vertical-align: -3px; margin-right: 2px; }
+
+/* Privacy */
+.privacy h3 { font-size: 15px; margin: 14px 0 4px; color: var(--text); }
+.privacy p { line-height: 1.45; margin: 4px 0; }

@@ -372,6 +372,7 @@ function go(view, { push = true } = {}) {
       : view.type === 'place' ? `/#q=${encodeURIComponent(view.query)}`
         : view.type === 'sites' ? '/#sites'
           : view.type === 'signup' ? '/#signup'
+            : view.type === 'privacy' ? '/#privacy'
             : view.type === 'site' && !view.shared ? `/#site=${encodeURIComponent(view.id)}` : '/';
     if (location.pathname + location.hash !== url) history.pushState({ inApp: true }, '', url);
   }
@@ -400,6 +401,7 @@ function route() {
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
+  if (h === 'privacy') return go({ type: 'privacy' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
@@ -438,6 +440,7 @@ function render() {
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
+  if (v.type === 'privacy') return renderPrivacy();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -1126,7 +1129,7 @@ function renderSignup() {
       <div class="ts"></div>
       <button class="btn primary wide" type="submit" ${sp.signup ? '' : 'disabled'}>Sign me up</button>
     </form>`}
-    <p class="hint">Only for GoToRig news: a few emails a year. Never shared or sold, no tracking. Reply to any of them to be taken off the list.</p>
+    <p class="hint">Only for GoToRig news: a few emails a year. Never shared or sold. Reply to any of them to be taken off the list.</p>
     ${donateUrl() ? `<a class="btn wide" href="${esc(donateUrl())}" target="_blank" rel="noopener">♥ Donate to keep GoToRig free</a>` : ''}
     ${footer()}
   </div>`;
@@ -1158,6 +1161,37 @@ function renderSignup() {
   });
 }
 
+// What GoToRig keeps and who else sees a visit. Keep it short, plain and true.
+function renderPrivacy() {
+  panel().innerHTML = `<div class="card privacy">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>Privacy</h2>
+    <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
+    <h3>On your phone</h3>
+    <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy.
+      Your location, when you tap the locate button, is used on your phone to show where you are.</p>
+    <h3>What GoToRig keeps</h3>
+    <p>If you sign up for news: your email address and the date, used only for GoToRig news, never shared or sold.
+      If you send a rig correction: what you sent. GoToRig doesn’t store IP addresses.</p>
+    <h3>Visit counts</h3>
+    <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
+    <h3>Maps and hosting</h3>
+    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta, and road data from OpenStreetMap services,
+      so those servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
+      which keep their usual short-lived server logs.</p>
+    <p class="hint">Updated December 2026.</p>
+    ${footer()}
+  </div>`;
+  panel().scrollTop = 0;   // opened from a footer: start at the top
+  on('[data-back]', 'click', goBack);
+}
+// The Privacy link sits in the footer of every view.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href="/#privacy"]');
+  if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault(); hideKeyboard(); go({ type: 'privacy' });
+});
+
 // GoToRig is hosted on Railway. The card is a plain link with the owner's referral code: no
 // script, no tracking, shown only at the bottom of the rig list.
 const REFERRAL = 'https://railway.com?referralCode=7ZdI2T';
@@ -1178,7 +1212,7 @@ function adSlot() {
 }
 function footer({ card = false, ad = false } = {}) {
   const m = state.meta;
-  return `${ad ? adSlot() : ''}${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  return `${ad ? adSlot() : ''}${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }
