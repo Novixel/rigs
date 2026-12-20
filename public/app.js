@@ -13,6 +13,10 @@ import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
+import {
+  LAYERS, MIN_ZOOM, loadLayers, saveLayers, AB_WELLS, BC_WELLS, AB_WELL_STYLE, BC_WELL_STYLE, WELL_COLOR, WELL_GONE_COLOR,
+  wellQueries, parseWells, nearestPad, POI_COLOR, cellsFor, describePoi,
+} from './layers.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -47,13 +51,20 @@ const ExportLayer = L.TileLayer.extend({
   getTileUrl(c) {
     const span = 40075016.68557849 / 2 ** c.z, o = 20037508.342789244;
     const x0 = -o + c.x * span, y1 = o - c.y * span, px = 256 * Math.min(2, Math.ceil(devicePixelRatio || 1));
-    return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}&f=image`;
+    return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}${this.options.dynamicLayers ? '&dynamicLayers=' + encodeURIComponent(this.options.dynamicLayers) : ''}${this.options.dpi ? '&dpi=' + 96 * px / 256 : ''}&f=image`;
   },
 });
-const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' }).addTo(map);
+const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' });
 // Alberta's access and facility roads: the lease roads OpenStreetMap is missing. Alberta only (the service is provincial).
 const leaseRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
   attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
+// Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and grey.
+// dpi matches the sharper picture asked for on high-density screens, so the dots stay full size.
+const wells = L.layerGroup([
+  new ExportLayer('', { service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells',
+    attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' }),
+  new ExportLayer('', { service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells' }),
+]);
 map.attributionControl.setPrefix(false);
 
 // Rigs far apart stay single dots; a crowd of them (Grande Prairie, Drayton Valley) becomes one
@@ -78,20 +89,69 @@ document.querySelectorAll('[data-base]').forEach((b) => b.addEventListener('clic
   document.querySelectorAll('[data-base]').forEach((x) => x.classList.toggle('on', x === b));
   localStorage.setItem('rigs-base', b.dataset.base);
 }));
-$('#grid-toggle').addEventListener('click', (e) => {
-  const on = !map.hasLayer(grid);
-  on ? grid.addTo(map) : map.removeLayer(grid);
-  e.currentTarget.classList.toggle('on', on);
-});
-$('#roads-toggle').addEventListener('click', (e) => {
-  const on = !map.hasLayer(leaseRoads);
-  on ? leaseRoads.addTo(map) : map.removeLayer(leaseRoads);
-  e.currentTarget.classList.toggle('on', on);
-  localStorage.setItem('rigs-roads', on ? '1' : '');
-  if (on && map.getZoom() < 10) toast('Lease roads show from closer in. Zoom in on an area.', 3000);
-});
-if (localStorage.getItem('rigs-roads')) $('#roads-toggle').click();
 if (localStorage.getItem('rigs-base') === 'sat') document.querySelector('[data-base="sat"]').click();
+$('#layers-open').addEventListener('click', () => (state.view.type === 'layers' ? goBack() : go({ type: 'layers' })));
+
+// ---------------------------------------------------------------- layers people tick on and off
+// Grid and lease roads (Alberta's services), wells (Alberta's and BC's services, as map pictures),
+// fuel and places to stay (OpenStreetMap, from GoToRig's server by map square). Chosen in "Map
+// layers" (the Layers button), remembered on this phone.
+const layersOn = loadLayers(localStorage);
+const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fuel: 'Fuel stops', stay: 'Places to stay' };
+const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
+const poiLayer = L.layerGroup().addTo(map);
+const poiCells = { fuel: new Map(), stay: new Map() };   // "lat/lon" -> rows | Promise
+function setLayer(k, on, { tell = false } = {}) {
+  layersOn[k] = on;
+  saveLayers(localStorage, layersOn);
+  const tile = { grid, roads: leaseRoads, wells }[k];
+  if (tile) on ? tile.addTo(map) : map.removeLayer(tile);
+  if (k === 'grid') grid.bringToFront?.();
+  if (k === 'fuel' || k === 'stay') drawPois();
+  $('#layers-open').classList.toggle('on', LAYERS.some((x) => x !== 'grid' && layersOn[x]));
+  if (tell && on && map.getZoom() < MIN_ZOOM[k]) toast(`${NAMES[k]} show from closer in. Zoom in on an area.`, 3000);
+}
+function fetchCell(layer, key) {
+  const have = poiCells[layer].get(key);
+  if (have) return have;
+  const p = fetch(`api/places/${layer}/${key}`).then((r) => (r.ok ? r.json() : { items: [] })).then((j) => {
+    poiCells[layer].set(key, Array.isArray(j.items) ? j.items : []);
+  }).catch(() => { poiCells[layer].delete(key); });   // offline: try again next time the map moves
+  poiCells[layer].set(key, p);
+  return p;
+}
+let poiTimer = 0;
+function drawPois() {
+  clearTimeout(poiTimer);
+  poiTimer = setTimeout(() => {
+    poiLayer.clearLayers();
+    const z = map.getZoom(), b = map.getBounds().pad(0.15);
+    let drawn = 0;
+    for (const layer of ['stay', 'fuel']) {
+      if (!layersOn[layer] || z < MIN_ZOOM[layer]) continue;
+      const keys = cellsFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+      const waiting = keys.map((k) => fetchCell(layer, k)).filter((x) => x instanceof Promise);
+      if (waiting.length) Promise.all(waiting).then(() => drawPois());
+      for (const k of keys) {
+        const rows = poiCells[layer].get(k);
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (drawn >= 800 || !b.contains([row[0], row[1]])) continue;
+          drawn++;
+          L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: z >= 13 ? 7 : 5.5, color: '#fff', weight: 1.5, fillColor: POI_COLOR[layer], fillOpacity: 1 })
+            .on('click', (e) => { L.DomEvent.stop(e); openPoi(layer, row); })
+            .addTo(poiLayer);
+        }
+      }
+    }
+  }, 120);
+}
+map.on('moveend', () => { if (layersOn.fuel || layersOn.stay) drawPois(); });
+for (const k of LAYERS) if (layersOn[k]) setLayer(k, true);
+function openPoi(layer, row) {
+  const p = describePoi(layer, row);
+  go({ ...placeAt(p.lat, p.lon), poi: { layer, ...p } });
+}
 
 // ================================================================== helpers
 const ageDays = (d) => (Date.now() - new Date(d).getTime()) / 864e5;
@@ -373,6 +433,7 @@ function go(view, { push = true } = {}) {
         : view.type === 'sites' ? '/#sites'
           : view.type === 'signup' ? '/#signup'
             : view.type === 'privacy' ? '/#privacy'
+              : view.type === 'layers' ? '/#layers'
             : view.type === 'site' && !view.shared ? `/#site=${encodeURIComponent(view.id)}` : '/';
     if (location.pathname + location.hash !== url) history.pushState({ inApp: true }, '', url);
   }
@@ -402,6 +463,7 @@ function route() {
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
   if (h === 'privacy') return go({ type: 'privacy' }, { push: false });
+  if (h === 'layers') return go({ type: 'layers' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
@@ -441,6 +503,7 @@ function render() {
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
   if (v.type === 'privacy') return renderPrivacy();
+  if (v.type === 'layers') return renderLayers();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -653,8 +716,11 @@ function renderPlace(v) {
   if (loc.type !== 'nts' && where.nts) other.push(`NTS ${formatNTS(where.nts)}`);
   const near = state.rigs.map((r) => ({ r, d: distKm(p, r) })).filter((x) => x.d < 25).sort((a, b) => a.d - b.d).slice(0, 5);
   const d = state.me ? distKm(state.me, p) : null;
+  const name = v.well?.wells[0]?.name || v.poi?.name || g.label;
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
+    ${v.well ? wellCard(v.well) : v.poi ? poiCard(v.poi) : ''}
+    ${v.wellLookup ? '<div class="note">Looking for a well here…</div>' : v.wellMiss ? `<div class="note">${esc(v.wellMiss)}</div>` : ''}
     <div class="loc">${esc(g.label)}<small>${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)} of you` : ''}</small>
       ${other.map((o) => `<small>${esc(o)}</small>`).join('')}</div>
     ${g.exact === false ? '<div class="note">Estimated from the surrounding survey grid (outside Alberta’s published data).</div>' : ''}
@@ -664,13 +730,66 @@ function renderPlace(v) {
     ${footer()}
     ${navBar(gmapsNav(p))}
   </div>`;
-  bindActions(g.label, { name: g.label, lat: g.lat, lon: g.lon, loc: g.label });
+  bindActions(name, { name, lat: g.lat, lon: g.lon, loc: g.label });
   bindRigItems();
   if (g.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15, interactive: false }).addTo(focusLayer);
   else L.circleMarker([g.lat, g.lon], { radius: 10, color: '#ff7a1a', weight: 3, fillOpacity: 0.3, interactive: false }).addTo(focusLayer);
   const zoom = loc.type === 'latlon' ? 15 : loc.type === 'nts' ? (loc.q ? 15 : 14) : loc.lsd ? 15 : loc.qs ? 14 : 13;
   flyTo(p, zoom);
   if (loc.type === 'dls' && navigator.onLine) refineExact(loc, v);
+}
+
+// A tapped well pad (layers.js): every well at that surface spot.
+function wellCard(pad) {
+  const n = pad.wells.length, shown = pad.wells.slice(0, 6);
+  const src = pad.prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch wells"></span>${n > 1 ? `${n} wells on this pad` : 'Well'} · ${pad.prov === 'ab' ? 'Alberta' : 'BC'}</div>
+    <h2>${esc(pad.wells[0].name || pad.wells[0].id)}</h2>
+    <ul class="wells">${shown.map((w) => `<li class="${w.gone ? 'gone' : ''}"><b>${esc(w.id)}</b> ${esc(w.status)}${w.detail ? ` · ${esc(w.detail)}` : ''}
+      <small>${esc(w.operator)}${w.drilled ? ` · drilled ${esc(w.drilled)}` : ''}${w.since ? ` · status since ${esc(w.since)}` : ''}</small></li>`).join('')}</ul>
+    ${n > shown.length ? `<div class="hint">and ${n - shown.length} more on this pad</div>` : ''}
+    <small class="src">Well data: ${src}. Check with the operator before you go.</small>
+  </div>`;
+}
+// A tapped fuel stop or place to stay (OpenStreetMap).
+function poiCard(p) {
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch ${p.layer}"></span>${esc(p.type)}</div>
+    <h2>${esc(p.name)}</h2>
+    ${p.bits.length ? `<div class="tags">${p.bits.map((b) => `<span class="tag">${esc(b)}</span>`).join('')}</div>` : ''}
+    ${p.phone ? `<a class="btn wide" href="tel:${esc(p.phone.replace(/[^+\d]/g, ''))}">Call ${esc(p.phone)}</a>` : ''}
+    <small class="src">From OpenStreetMap${p.layer === 'fuel' ? '; diesel and hours where someone has added them' : ''}.
+      ${p.osmUrl ? `<a href="${esc(p.osmUrl)}" target="_blank" rel="noopener">Wrong or closed? Fix it on OpenStreetMap</a>` : ''}</small>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Map layers
+const LAYER_INFO = {
+  grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
+  roads: ['Lease roads', 'Alberta’s access and facility roads, many of them missing from Google Maps.', 'Government of Alberta'],
+  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Tap one for its licence (UWI or WA number), operator and status.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  fuel: ['Fuel stops', 'Gas stations and truck stops. Tap one for diesel, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
+  stay: ['Places to stay', 'Hotels, motels, B&Bs, hostels, RV parks and campgrounds. Work camps aren’t on OpenStreetMap, so they don’t show.', 'OpenStreetMap'],
+};
+function renderLayers() {
+  const z = map.getZoom();
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>Map layers</h2>
+    <p class="lead">Tick what you want on the map. The rigs are always on.</p>
+    <ul class="layer-list">${LAYERS.map((k) => {
+    const [title, what, src] = LAYER_INFO[k];
+    return `<li><label class="layer-row"><input type="checkbox" data-layer="${k}" ${layersOn[k] ? 'checked' : ''}>
+      <span class="swatch ${k}" aria-hidden="true"></span>
+      <span class="lr-text"><b>${title}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
+  }).join('')}</ul>
+    <p class="hint">Everything here is free public data. Well dots come straight from the governments’ map services;
+      fuel and places to stay load a few KB at a time for the area on screen.</p>
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', goBack);
+  on('[data-layer]', 'change', (el) => setLayer(el.dataset.layer, el.checked, { tell: true }));
 }
 
 // ---------------------------------------------------------------- My sites list
@@ -1176,7 +1295,8 @@ function renderPrivacy() {
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
-    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta, and road data from OpenStreetMap services,
+    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta (and, with the wells layer on, the BC Energy Regulator),
+      and road data from OpenStreetMap services,
       so those servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
       which keep their usual short-lived server logs.</p>
     <h3>Contact</h3>
@@ -1237,12 +1357,32 @@ map.on('click', (e) => {
     return render();
   }
   if (!state.gridReady) return;
-  const w = describePoint(lat, lng);
-  const loc = w.dls ? { ...w.dls } : w.nts ? w.nts : { type: 'latlon', lat, lon: lng };
-  const g = locate(loc) || { lat, lon: lng, label: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, exact: true };
-  // navigate to the tapped point itself, not the LSD centre
-  go({ type: 'place', loc, g: { ...g, lat, lon: lng, ring: g.ring }, query: `${lat.toFixed(5)},${lng.toFixed(5)}` });
+  const z = map.getZoom(), lookWells = layersOn.wells && z >= MIN_ZOOM.wells && navigator.onLine;
+  const v = { ...placeAt(lat, lng), wellLookup: lookWells };
+  go(v);   // (this starts flying in, so the tap size below uses the zoom they tapped at)
+  if (lookWells) findWellAt(v, lat, lng, z);
 });
+/** A place view at a point (the LSD around it, but navigating to the point itself). */
+function placeAt(lat, lon) {
+  const w = describePoint(lat, lon);
+  const loc = w.dls ? { ...w.dls } : w.nts ? w.nts : { type: 'latlon', lat, lon };
+  const g = locate(loc) || { lat, lon, label: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, exact: true };
+  return { type: 'place', loc, g: { ...g, lat, lon, ring: g.ring }, query: `${lat.toFixed(5)},${lon.toFixed(5)}` };
+}
+/** Ask both provinces' services which wells are under the tap (a thumb's width), then show that pad. */
+async function findWellAt(v, lat, lon, zoom) {
+  const metresPerPx = 40075016.7 * Math.cos(lat * Math.PI / 180) / 2 ** (zoom + 8);
+  const q = wellQueries(lat, lon, Math.max(15, 16 * metresPerPx));
+  const ask = (prov) => fetch(q[prov], { signal: AbortSignal.timeout(12000) }).then((r) => r.json()).then((j) => parseWells(prov, j)).catch(() => null);
+  const [ab, bc] = await Promise.all([ask('ab'), ask('bc')]);
+  if (state.view !== v) return;   // they've moved on
+  const pad = nearestPad([...(ab || []), ...(bc || [])], lat, lon);
+  v.wellLookup = false;
+  if (!pad) { v.wellMiss = ab === null && bc === null ? 'The well services didn’t answer. Try again in a bit.' : ''; return render(); }
+  Object.assign(v, placeAt(pad.lat, pad.lon), { wellLookup: false, well: pad });
+  history.replaceState(history.state, '', `/#q=${encodeURIComponent(v.query)}`);
+  render();
+}
 
 // ================================================================== my location
 let watchId = null, meMarker = null, firstFix = true;

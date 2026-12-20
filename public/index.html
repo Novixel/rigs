@@ -43,7 +43,7 @@
   <link rel="modulepreload" href="app.js">
   <link rel="modulepreload" href="geo.js"><link rel="modulepreload" href="search.js"><link rel="modulepreload" href="sites.js">
   <link rel="modulepreload" href="follow.js"><link rel="modulepreload" href="abroads.js"><link rel="modulepreload" href="fresh.js">
-  <link rel="modulepreload" href="aliases.js"><link rel="modulepreload" href="alerts.js"><link rel="modulepreload" href="offline.js">
+  <link rel="modulepreload" href="aliases.js"><link rel="modulepreload" href="alerts.js"><link rel="modulepreload" href="offline.js"><link rel="modulepreload" href="layers.js">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="vendor/markercluster/MarkerCluster.css">
   <link rel="stylesheet" href="style.css">
@@ -65,8 +65,7 @@
   <div class="layers" role="group" aria-label="Map layers">
     <button type="button" data-base="street" class="on">Map</button>
     <button type="button" data-base="sat">Satellite</button>
-    <button type="button" id="grid-toggle" class="on" title="Alberta township grid">Grid</button>
-    <button type="button" id="roads-toggle" title="Alberta lease and access roads (Government of Alberta)">Lease rds</button>
+    <button type="button" id="layers-open" title="Grid, lease roads, wells, fuel, places to stay">Layers</button>
   </div>
 
   <section id="sheet" class="sheet" aria-live="polite">

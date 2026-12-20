@@ -2,6 +2,8 @@
 //   GET /api/rigs      current rigs from Postgres, each with { fresh: { score, level, probablyMoved, reason } };
 //                      falls back to the bundled public/data/rigs.json when the database has nothing
 //   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
+//   GET /api/places/<fuel|stay>/<lat>/<lon>   OpenStreetMap fuel or places to stay in one map square
+//                      (server/places.mjs), for the map layers
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey, corrections, ad } (ad: null unless ADS_ENABLED=1, see ads.mjs)
@@ -20,7 +22,8 @@ import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
 import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPage, SITE, CF_ANALYTICS } from './web.mjs';
 import { supporterConfig, cleanEmail } from './supporter.mjs';
-import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup } from './db.mjs';
+import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup, kvStore } from './db.mjs';
+import { splitByCell, cellInRange } from './places.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
@@ -90,7 +93,34 @@ async function rigsPayload() {
   return body;
 }
 
+// Fuel and places to stay (map layers): the weekly OpenStreetMap list from the database, or the
+// bundled copy until there is one; split into map squares once per list.
+const placesCache = {};   // kind -> { at, generated, cells }
+async function placeCells(kind) {
+  const c = placesCache[kind];
+  if (c && Date.now() - c.at < 10 * 60_000) return c.cells;
+  let list = null;
+  if (dbReady) { try { list = await kvStore.get('places:' + kind); } catch (e) { console.error('places from db:', e.message); } }
+  if (!list?.items?.length) {
+    if (c?.bundled) { c.at = Date.now(); return c.cells; }
+    try { list = JSON.parse(await readFile(join(ROOT, 'data', `places-${kind}.json`), 'utf8')); } catch { list = { items: [] }; }
+    placesCache[kind] = { at: Date.now(), cells: splitByCell(list), bundled: true };
+    return placesCache[kind].cells;
+  }
+  if (c?.generated === list.generated) { c.at = Date.now(); return c.cells; }
+  placesCache[kind] = { at: Date.now(), generated: list.generated, cells: splitByCell(list) };
+  return placesCache[kind].cells;
+}
+
 async function api(req, res, path) {
+  const pl = path.match(/^\/api\/places\/(fuel|stay)\/(-?\d{1,3})\/(-?\d{1,3})$/);
+  if (pl) {
+    const lat = +pl[2], lon = +pl[3];
+    if (!cellInRange(lat, lon)) return json(req, res, 404, { error: 'outside Alberta and BC' });
+    const cells = await placeCells(pl[1]);
+    // Changes weekly: phones and Cloudflare may keep a square for an hour.
+    return send(req, res, 200, cells.get(`${lat}/${lon}`) || cells.empty, TYPES['.json'], { 'Cache-Control': 'public, max-age=3600' });
+  }
   if (path === '/api/rigs') return send(req, res, 200, await rigsPayload(), TYPES['.json'], { 'Cache-Control': 'no-cache' });
   if (path === '/api/aliases') {
     let list = null;

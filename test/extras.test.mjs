@@ -8,6 +8,10 @@ import { buildGraph, followDirections, findLandmark, haversine } from '../public
 import { parseDirections, parseLandmark, cleanSite } from '../public/sites.js';
 import { cleanSuggestion } from '../server/suggest.mjs';
 import { aliasFromSuggestion } from '../server/review.mjs';
+import { compactPlaces, splitByCell, cellOf, cellInRange, refreshPlaces } from '../server/places.mjs';
+import {
+  loadLayers, saveLayers, DEFAULT_LAYERS, wellQueries, parseWells, nearestPad, cellsFor, describePoi, AB_WELL_STYLE, BC_WELL_STYLE,
+} from '../public/layers.js';
 
 let failed = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -199,6 +203,72 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
   check('rig page: description says where, for whom and when', /^Where is Rig <script>alert\(1\)<\/script>\? At 1-2-3-4 W5 in Alberta for Bad "Co" \(Spud, reported Dec\.? 1, 2026, 19 d ago\)/.test(seo.desc), seo.desc);
   const sm = sitemapXml([{ id: 'A&B', date: '2026-12-01T08:00' }, { id: 'A&B' }, { id: '' }], '2026-12-20T01:00:00Z');
   check('sitemap: escaped, no duplicates, dates', sm.includes('<loc>https://gotorig.ca/r/A%26B</loc><lastmod>2026-12-01</lastmod>') && (sm.match(/<url>/g) || []).length === 2 && sm.includes('<lastmod>2026-12-20</lastmod>'));
+}
+
+// ------------------------------------------------------------------ map layers: fuel and places to stay
+{
+  const el = [
+    { type: 'node', id: 1, lat: 55.17001, lon: -118.79501, tags: { amenity: 'fuel', name: 'Petro-Canada', 'fuel:diesel': 'yes', hgv: 'yes', opening_hours: '24/7', phone: '+1 780-555-0101;+1 780-555-0102' } },
+    { type: 'way', id: 2, center: { lat: 55.17002, lon: -118.79502 }, tags: { amenity: 'fuel', name: 'Petro-Canada' } },   // same station, as a building
+    { type: 'node', id: 3, lat: 55.2, lon: -118.8, tags: { amenity: 'fuel', brand: 'Shell' } },
+    { type: 'node', id: 4, lat: 55.18, lon: -118.81, tags: { tourism: 'motel', name: 'Grande Motel' } },
+    { type: 'node', id: 5, lat: 55.19, lon: -118.82, tags: { tourism: 'camp_site', name: 'Backcountry 4', backcountry: 'yes' } },
+    { type: 'node', id: 6, lat: 55.19, lon: -118.83, tags: { tourism: 'camp_site' } },   // no name: a backcountry pad
+    { type: 'node', id: 7, lat: 55.21, lon: -118.84, tags: { tourism: 'caravan_site', name: 'Evergreen RV Park' } },
+    { type: 'node', id: 8, lat: 55.22, lon: -118.85, tags: { amenity: 'fuel', name: 'Old Esso', disused: 'yes' } },
+    { type: 'relation', id: 9, center: { lat: 55.23, lon: -118.86 }, tags: { tourism: 'hotel', name: 'Pomeroy Hotel' } },
+    { type: 'node', id: 10, lat: 55.24, lon: -118.87, tags: { amenity: 'school', name: 'Not a place to stay' } },
+  ];
+  const p = compactPlaces(el, '2026-12-20T00:00:00Z');
+  check('places: fuel deduped, flags d/t/n, first phone only, OSM id kept', p.fuel.items.length === 2
+    && JSON.stringify(p.fuel.items[0]) === JSON.stringify([55.17, -118.795, 'fuel', 'Petro-Canada', 'dtn', '+1 780-555-0101', 'n1'])
+    && p.fuel.items[1][3] === 'Shell', JSON.stringify(p.fuel.items));
+  check('places: closed stations, backcountry and unnamed campsites, schools left out', p.stay.items.map((r) => r[2] + ':' + r[3]).join() === 'motel:Grande Motel,rv:Evergreen RV Park,hotel:Pomeroy Hotel', JSON.stringify(p.stay.items));
+  check('places: attribution and date on the list', p.fuel.source.includes('OpenStreetMap') && p.fuel.generated === '2026-12-20T00:00:00Z');
+  const cells = splitByCell(p.fuel);
+  check('places: split into 1°×2° squares', cellOf(55.17, -118.795).join('/') === '55/-120' && JSON.parse(cells.get('55/-120')).items.length === 2 && JSON.parse(cells.empty).items.length === 0);
+  check('places: only Alberta / BC squares answered', cellInRange(55, -120) && !cellInRange(55, -119) && !cellInRange(40, -120) && !cellInRange(55, -100));
+  // weekly refresh: skipped when fresh, refused when the new list is much smaller
+  const mem = new Map(), store = { get: async (k) => mem.get(k) ?? null, set: async (k, v) => { mem.set(k, v); } };
+  const many = Array.from({ length: 1200 }, (_, i) => ({ type: 'node', id: 100 + i, lat: 50 + i / 1000, lon: -115 - i / 1000, tags: { amenity: 'fuel', name: 'S' + i } }));
+  const fakeFetch = (els) => async () => ({ ok: true, json: async () => ({ elements: els }) });
+  const r1 = await refreshPlaces(store, { fetchImpl: fakeFetch(many), now: Date.parse('2026-12-20') });
+  const r2 = await refreshPlaces(store, { fetchImpl: fakeFetch(many), now: Date.now() });
+  let refused = false;
+  try { await refreshPlaces(store, { fetchImpl: fakeFetch([...many.slice(0, 500), ...Array.from({ length: 600 }, (_, i) => ({ type: 'node', id: 9000 + i, lat: 51, lon: -114, tags: { amenity: 'school' } }))]), force: true }); } catch { refused = true; }
+  check('places: weekly refresh stores both lists, skips when fresh, keeps a good list over a thin one', r1.fuel === 1200 && r2.skipped && refused && mem.get('places:fuel').items.length === 1200 && Array.isArray(mem.get('places:stay').items));
+}
+
+// ------------------------------------------------------------------ map layers: wells and settings
+{
+  const st = new Map(), storage = { getItem: (k) => st.get(k) ?? null, setItem: (k, v) => st.set(k, String(v)) };
+  check('layers: grid on, the rest off, by default', JSON.stringify(loadLayers(storage)) === JSON.stringify(DEFAULT_LAYERS));
+  st.set('rigs-roads', '1');
+  check('layers: the old Lease rds setting carries over', loadLayers(storage).roads === true);
+  saveLayers(storage, { ...DEFAULT_LAYERS, wells: true, roads: false });
+  check('layers: choices remembered', loadLayers(storage).wells === true && loadLayers(storage).roads === false);
+  st.set('gotorig-layers', '{broken');
+  check('layers: damaged setting = defaults (with the old roads setting)', loadLayers(storage).grid === true && loadLayers(storage).wells === false);
+  const q = wellQueries(55.15, -118.98, 50);
+  check('wells: tap queries ask both provinces near the point, AB without domestic water wells', /gis\.energy\.gov\.ab\.ca.*\/3\/query\?geometry=-118\.98\d+,55\.149\d+,-118\.979\d+,55\.150\d+/.test(q.ab)
+    && /Domestic/.test(decodeURIComponent(q.ab)) && /geoweb-ags\.bc-er\.ca.*\/0\/query/.test(q.bc), q.ab.slice(0, 160));
+  check('wells: drawing filters use LIKE only (Alberta draws nothing with IN or <>)', !/ IN \(|<>/.test(AB_WELL_STYLE + BC_WELL_STYLE) && JSON.parse(AB_WELL_STYLE).length === 2);
+  const ab = parseWells('ab', { features: [
+    { attributes: { FMT_UWI: '00/08-28-071-07W6/0', WELL_NAME: 'TIDEWATER DIMSD 8-28-71-7', OPERATOR_NAME: 'Tidewater', WELLTYPE: 'Abandoned Oil', WELL_STATUS: 'Crude Oil/Abandon Zone', FINAL_DRILL_DATE: '1980-12-25' }, geometry: { points: [[-119.005849, 55.177486]] } },
+    { attributes: { FMT_UWI: '00/08-28-071-07W6/2', WELL_NAME: 'TIDEWATER DIMSD 8-28-71-7', OPERATOR_NAME: 'Tidewater', WELLTYPE: 'Gas', WELL_STATUS: 'Gas/Flowing', FINAL_DRILL_DATE: '1980-12-25' }, geometry: { points: [[-119.005849, 55.177486]] } },
+    { attributes: { FMT_UWI: '00/15-15-071-07W6/0', WELL_NAME: 'OTHER', WELLTYPE: 'Oil' }, geometry: { points: [[-118.983, 55.1529]] } },
+  ] });
+  const bc = parseWells('bc', { features: [{ attributes: { WELL_AUTHORITY_NUMBER: '00031', WELL_NAME: 'PREDATOR OIL BC   FT ST JOHN  03-30-083-18', OPERATOR_ABBREVIATION: 'PREDATOR OIL BC', WELL_ACTIVITY: 'ABAN', BORE_FLUID_TYPE: 'GAS', OPERATION_TYPE: 'PROD', STATUS_EFFECTIVE_DATE: 139449600000, WELL_SURFACE_LOCATION: ' 03-30-083-18' }, geometry: { x: -120.8376, y: 56.2193 } }] });
+  check('wells: Alberta rows read (UWI, type, status detail, drilled, abandoned flag)', ab[0].id === '00/08-28-071-07W6/0' && ab[0].gone && ab[0].detail === 'Crude Oil/Abandon Zone' && ab[0].drilled === '1980-12-25' && ab[0].lon === -119.005849);
+  check('wells: BC rows read (WA number, words for codes, date)', bc[0].id === 'WA 31' && bc[0].status === 'Abandoned' && bc[0].detail === 'gas · production' && bc[0].operator === 'Predator Oil Bc' && bc[0].since === '1974-06-03' && bc[0].gone, JSON.stringify(bc[0]));
+  const pad = nearestPad(ab, 55.1774, -119.0057);
+  check('wells: the nearest pad, all its wells, working ones first', pad.wells.length === 2 && pad.wells[0].status === 'Gas' && pad.lat === 55.177486);
+  check('wells: nothing found = no pad', nearestPad([], 55, -119) === null);
+  check('squares: a phone view near Grande Prairie needs 2 to 4 squares; a province-wide view none', cellsFor(54.9, -119.6, 55.4, -118.2).join() === '54/-120,55/-120' && cellsFor(54.9, -119.6, 55.4, -117.5).length === 4 && cellsFor(48, -140, 60, -110).length === 0, cellsFor(54.9, -119.6, 55.4, -118.2).join());
+  const d = describePoi('fuel', [55.17, -118.795, 'fuel', 'Petro-Canada', 'dtn', '+1 780-555-0101', 'w42']);
+  check('poi: fuel details in words, phone, OSM link', d.bits.join() === 'Diesel,Trucks welcome,Open 24 h' && d.phone === '+1 780-555-0101' && d.osmUrl === 'https://www.openstreetmap.org/way/42' && d.type === 'Fuel');
+  const m = describePoi('stay', [55, -118, 'rv', '', '', 'call me', 'x9']);
+  check('poi: places to stay by kind; junk phone and bad ids dropped', m.type === 'RV park' && m.name === 'RV park' && !m.phone && !m.osmUrl);
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');

@@ -1,10 +1,12 @@
-// Pull the latest AER (ST49 + ST1) and BCER rig data into Postgres.
+// Pull the latest AER (ST49 + ST1) and BCER rig data into Postgres, and (weekly) the
+// OpenStreetMap fuel and places-to-stay lists for the map layers (server/places.mjs).
 //   node server/ingest.mjs        one run, then exit (the Railway cron service runs this 4x a day)
 // The web server also calls runIngest() once at boot when the database has no data yet.
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildRigData } from '../scripts/build-data.mjs';
 import { db, migrate, kvStore, saveRun, closeDb } from './db.mjs';
+import { refreshPlaces } from './places.mjs';
 
 const LOCK = 7_461_001;   // pg advisory lock id: one ingest at a time across services
 
@@ -27,6 +29,8 @@ export async function runIngest({ days = 60 } = {}) {
     await saveRun(runId, data);
     await p.query('update ingest_runs set log = $2 where id = $1', [runId, lines.join('\n').slice(0, 20000)]);
     log(`saved ${data.rigs.length} rigs (run ${runId})`);
+    // Fuel and places to stay (map layers): weekly, and never a reason for the rig update to fail.
+    try { await refreshPlaces(kvStore, { log }); } catch (e) { log('places not refreshed: ' + e.message); }
     return { ok: true, rigs: data.rigs.length };
   } catch (e) {
     log('failed: ' + e.message);

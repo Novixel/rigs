@@ -101,6 +101,17 @@ try {
   const shr = await fetch(`${base}/s/?t=Pad`);
   const nonce = /nonce-([A-Za-z0-9+/=]+)/.exec(shr.headers.get('content-security-policy') || '')?.[1];
   check('server: /s/ kept out of search; its one script runs by nonce', shr.headers.get('x-robots-tag') === 'noindex' && nonce && (await shr.text()).includes(`<script nonce="${nonce}">`));
+  // Map layers: OpenStreetMap fuel / places to stay by map square (bundled copy without a database).
+  const gpFuel = await fetch(`${base}/api/places/fuel/55/-120`, { headers: { 'accept-encoding': 'gzip' } });
+  const gpJson = await (await fetch(`${base}/api/places/fuel/55/-120`)).json();
+  check('server: /api/places/fuel/55/-120 = Grande Prairie square, OpenStreetMap credited, cacheable', gpFuel.status === 200 && /public, max-age=\d+/.test(gpFuel.headers.get('cache-control'))
+    && gpJson.items.length > 10 && gpJson.items.every((r) => r[0] >= 55 && r[0] < 56 && r[1] >= -120 && r[1] < -118) && /OpenStreetMap/.test(gpJson.source), `${gpJson.items?.length} items`);
+  const stay = await (await fetch(`${base}/api/places/stay/53/-114`)).json();
+  check('server: places to stay around Edmonton (hotels, motels…)', stay.items.length > 20 && stay.items.some((r) => r[2] === 'hotel'));
+  const odd = await Promise.all(['/api/places/fuel/55/-119', '/api/places/fuel/70/-120', '/api/places/gold/55/-120', '/api/places/fuel/55/-120/x'].map((p) => fetch(base + p).then((r) => r.status)));
+  check('server: places only for real Alberta / BC squares and layers', odd.every((x) => x === 404), odd.join());
+  check('server: security policy allows the two well map services', /img-src[^;]*https:\/\/gis\.energy\.gov\.ab\.ca[^;]*https:\/\/geoweb-ags\.bc-er\.ca/.test(hd('content-security-policy'))
+    && /connect-src[^;]*https:\/\/gis\.energy\.gov\.ab\.ca/.test(hd('content-security-policy')));
   const cfg = await (await fetch(`${base}/api/config`)).json();
   check('server: /api/config (no Turnstile key, no corrections without a database, ads off)', cfg.turnstileSiteKey === null && cfg.corrections === false && cfg.ad === null);
   const post = (body, ct = 'application/json') => fetch(`${base}/api/suggestions`, { method: 'POST', headers: { 'content-type': ct }, body });

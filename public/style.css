@@ -277,3 +277,31 @@ body.kb-open.has-bar #map { top: 0; }
 .privacy p { line-height: 1.45; margin: 4px 0; }
 .privacy p a { color: var(--accent); overflow-wrap: anywhere; }
 .foot .by { display: block; margin-top: 6px; }
+
+/* Map layers (layers.js): the chooser, the colour keys, and a tapped well / fuel stop / place to stay */
+.layer-list { list-style: none; padding: 0; margin: 8px 0; }
+.layer-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 4px; min-height: 44px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.card .layer-row input { width: 22px; height: 22px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); flex: none; }   /* not the full-width text-box style */
+.lr-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lr-text small { color: var(--muted); font-size: 13px; line-height: 1.35; }
+.lr-text small.src { font-size: 12px; }
+.swatch { flex: none; display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; margin-top: 4px; box-shadow: 0 0 0 1px #0006; }
+.swatch.wells { background: #7c3aed; }
+.swatch.fuel { background: #1e88e5; }
+.swatch.stay { background: #e0428a; }
+.swatch.grid { border-radius: 2px; background: transparent; border: 2px solid #c9a227; }
+.swatch.roads { border-radius: 2px; height: 4px; width: 16px; margin-top: 9px; border: 0; background: #e8862a; box-shadow: none; }
+.kicker .swatch { width: 11px; height: 11px; margin: 0 6px 0 0; vertical-align: -1px; }
+.feature { margin: 6px 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.feature .kicker { color: var(--muted); font-size: 13px; }
+.feature h2 { overflow-wrap: anywhere; }
+.feature .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.feature .btn.wide { margin: 8px 0; }
+.feature small.src { display: block; color: var(--muted); font-size: 12px; margin-top: 8px; line-height: 1.4; }
+.feature small.src a { color: var(--muted); }
+.wells { list-style: none; padding: 0; margin: 8px 0 0; }
+.wells li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.wells li:first-child { border-top: 0; }
+.wells li small { display: block; color: var(--muted); font-size: 12.5px; }
+.wells li.gone b { color: var(--muted); }
+.feature .tags .tag { margin-left: 0; }
