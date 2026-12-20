@@ -1179,6 +1179,9 @@ function renderPrivacy() {
     <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta, and road data from OpenStreetMap services,
       so those servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
       which keep their usual short-lived server logs.</p>
+    <h3>Contact</h3>
+    <p>To have your email or anything you sent removed, or for any privacy question, email
+      <a href="mailto:novixel@novixel.ca?subject=GoToRig%20privacy">novixel@novixel.ca</a>.</p>
     <p class="hint">Updated December 2026.</p>
     ${footer()}
   </div>`;
