@@ -1,0 +1,140 @@
+// Postgres for GoToRig (Railway). Everything here is optional at runtime: with no DATABASE_URL,
+// or the database down, the server falls back to the bundled public/data/rigs.json.
+import pg from 'pg';
+import { DEFAULT_ALIASES } from '../public/aliases.js';
+
+let pool = null;
+export function db() {
+  if (pool || !process.env.DATABASE_URL) return pool;
+  const url = process.env.DATABASE_URL;
+  // Railway's private network (*.railway.internal) is plain TCP; its public proxy needs TLS.
+  const ssl = /\.railway\.internal\b|localhost|127\.0\.0\.1/.test(url) || process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false };
+  pool = new pg.Pool({ connectionString: url, ssl, max: 5, idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000 });
+  pool.on('error', (e) => console.error('postgres:', e.message));
+  return pool;
+}
+export async function closeDb() { if (pool) { await pool.end(); pool = null; } }
+
+const SCHEMA = `
+create table if not exists rigs (
+  id            text primary key,
+  data          jsonb not null,
+  report_date   timestamptz,
+  first_seen    timestamptz not null default now(),
+  last_seen     timestamptz not null default now(),
+  last_run      integer
+);
+create table if not exists rig_reports (            -- every report ever seen: history past the 60-day window
+  rig_id    text not null,
+  date      text not null,
+  activity  text not null default '',
+  well      text not null default '',
+  loc       text,
+  lat       double precision,
+  lon       double precision,
+  acc       text,
+  prov      text,
+  seen_at   timestamptz not null default now(),
+  primary key (rig_id, date, activity, well)
+);
+create table if not exists ingest_runs (
+  id           serial primary key,
+  started_at   timestamptz not null default now(),
+  finished_at  timestamptz,
+  ok           boolean,
+  rig_count    integer,
+  generated    timestamptz,
+  window_days  integer,
+  sources      jsonb,
+  error        text,
+  log          text
+);
+create table if not exists aliases (
+  id          serial primary key,
+  kind        text not null check (kind in ('road', 'rig', 'operator')),
+  alias       text not null,
+  canonical   text not null,
+  match       text not null default 'name' check (match in ('name', 'token', 'letter-prefix')),
+  source      text not null default '',
+  confidence  real not null default 0.5 check (confidence between 0 and 1),
+  region      text not null default '',
+  active      boolean not null default true,
+  created_at  timestamptz not null default now(),
+  unique (kind, alias, region)
+);
+create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
+  key         text primary key,
+  value       jsonb not null,
+  updated_at  timestamptz not null default now()
+);
+`;
+
+/** Create tables and seed the built-in aliases (existing rows are left as they are). */
+export async function migrate() {
+  const p = db();
+  if (!p) return false;
+  await p.query(SCHEMA);
+  for (const a of DEFAULT_ALIASES) {
+    await p.query(`insert into aliases (kind, alias, canonical, match, source, confidence, region)
+      values ($1, $2, $3, $4, $5, $6, $7) on conflict (kind, alias, region) do nothing`,
+    [a.kind, a.alias, a.canonical, a.match, a.source, a.confidence, a.region]);
+  }
+  return true;
+}
+
+/** Store for build-data's saved state, backed by the kv table. */
+export const kvStore = {
+  async get(key) { return (await db().query('select value from kv where key = $1', [key])).rows[0]?.value ?? null; },
+  async set(key, value) {
+    await db().query(`insert into kv (key, value, updated_at) values ($1, $2, now())
+      on conflict (key) do update set value = excluded.value, updated_at = now()`, [key, JSON.stringify(value)]);
+  },
+};
+
+/** Save one ingest's result: upsert every rig, add their reports to the long history. */
+export async function saveRun(runId, data) {
+  const c = await db().connect();
+  try {
+    await c.query('begin');
+    for (const r of data.rigs) {
+      await c.query(`insert into rigs (id, data, report_date, last_seen, last_run) values ($1, $2, $3, now(), $4)
+        on conflict (id) do update set data = excluded.data, report_date = excluded.report_date, last_seen = now(), last_run = excluded.last_run`,
+      [r.id, JSON.stringify(r), toTs(r.date), runId]);
+      for (const h of [r, ...(r.history || [])]) {
+        if (!h.date) continue;
+        await c.query(`insert into rig_reports (rig_id, date, activity, well, loc, lat, lon, acc, prov)
+          values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
+        [r.id, h.date, h.activity || '', h.well || '', h.loc, h.lat, h.lon, h.acc, r.prov]);
+      }
+    }
+    await c.query(`update ingest_runs set finished_at = now(), ok = true, rig_count = $2, generated = $3, window_days = $4, sources = $5 where id = $1`,
+      [runId, data.rigs.length, data.generated, data.windowDays, JSON.stringify(data.sources)]);
+    await c.query('commit');
+  } catch (e) {
+    await c.query('rollback').catch(() => {});
+    throw e;
+  } finally { c.release(); }
+}
+const toTs = (d) => { const t = new Date(d); return Number.isFinite(t.getTime()) ? t.toISOString() : null; };
+
+/** The current rig list (rigs in the latest successful run), shaped like rigs.json; null if there is none yet. */
+export async function currentRigs() {
+  const p = db();
+  if (!p) return null;
+  const run = (await p.query('select * from ingest_runs where ok order by id desc limit 1')).rows[0];
+  if (!run) return null;
+  const rows = (await p.query('select data from rigs where last_run = $1', [run.id])).rows;
+  return { generated: run.generated.toISOString(), windowDays: run.window_days, sources: run.sources, rigs: rows.map((r) => r.data) };
+}
+
+export async function activeAliases() {
+  const p = db();
+  if (!p) return null;
+  return (await p.query(`select kind, alias, canonical, match, source, confidence, region from aliases where active order by kind, alias`)).rows;
+}
+
+export async function lastRuns(n = 5) {
+  const p = db();
+  if (!p) return [];
+  return (await p.query('select id, started_at, finished_at, ok, rig_count, error from ingest_runs order by id desc limit $1', [n])).rows;
+}

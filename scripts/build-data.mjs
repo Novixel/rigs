@@ -1,25 +1,38 @@
-// Builds public/data/rigs.json from free public regulator data.
-//   node scripts/build-data.mjs [--days 60]
+// Builds rig data from free public regulator data.
+//   node scripts/build-data.mjs [--days 60]     writes public/data/rigs.json
+//   import { buildRigData } from './build-data.mjs'   (the GoToRig server's ingest uses this)
 //
 // Alberta  AER ST49  Daily Drilling Activity List  (contractor + rig number per well)
 //          AER ST1   Well Licences Issued           (licence -> surface location)
 // BC       BCER      Rig Activity List              (rig name per well authorization)
 //          BCER      Well Surface Hole (Permitted)  (WA number -> surface coordinates)
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { loadTownships, parseLocation, locate, formatLocation } from '../public/geo.js';
 import { uniqueEvents, sameEvent } from '../public/search.js';
 import { unzip } from './lib/zip.mjs';
 import { parseST49, parseST1, parseBCRigList, brandOf, codesIn, cleanContractor, splitRigName, rigKey } from './lib/parsers.mjs';
 
-const args = process.argv.slice(2);
-const DAYS = +(args[args.indexOf('--days') + 1] || 0) || 60;
 const ROOT = new URL('../', import.meta.url);
 const CACHE = new URL('.cache/', ROOT);
 const OUT = new URL('public/data/rigs.json', ROOT);
-const UA = { 'User-Agent': 'WhereIsThisRig data builder (open data)' };
-mkdirSync(CACHE, { recursive: true });
+const UA = { 'User-Agent': 'GoToRig data builder (open data)' };
+let log = console.log;
 
-loadTownships(JSON.parse(readFileSync(new URL('public/data/dls-townships.json', ROOT), 'utf8')));
+// Small saved state that must outlive one run (the ST1 daily records). On disk by default;
+// the server passes a store backed by Postgres, because a Railway container starts empty.
+const fileStore = {
+  async get(name) { const f = new URL(name, CACHE); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null; },
+  async set(name, value) { mkdirSync(CACHE, { recursive: true }); writeFileSync(new URL(name, CACHE), JSON.stringify(value)); },
+};
+let store = fileStore;
+
+let gridLoaded = false;
+function loadGrid() {
+  if (!gridLoaded) loadTownships(JSON.parse(readFileSync(new URL('public/data/dls-townships.json', ROOT), 'utf8')));
+  gridLoaded = true;
+}
 
 // ------------------------------------------------------------------ fetch helpers
 async function get(url, { binary = false, tries = 3 } = {}) {
@@ -39,7 +52,7 @@ async function cached(name, url) {               // archives never change once p
   const f = new URL(name, CACHE);
   if (existsSync(f)) return readFileSync(f);
   const b = await get(url, { binary: true });
-  if (b) writeFileSync(f, b);
+  if (b) { mkdirSync(CACHE, { recursive: true }); writeFileSync(f, b); }
   return b;
 }
 async function pool(items, n, fn) {
@@ -48,8 +61,7 @@ async function pool(items, n, fn) {
   return out;
 }
 const isoDay = (d) => d.toISOString().slice(0, 10);
-const today = new Date();
-const cutoff = isoDay(new Date(today - DAYS * 864e5));
+let DAYS = 60, today = new Date(), cutoff = '';
 
 // ------------------------------------------------------------------ Alberta
 async function albertaEvents() {
@@ -61,7 +73,7 @@ async function albertaEvents() {
     return t ? parseST49(t) : null;
   });
   const rows = files.filter((f) => f && f.runDate && f.runDate >= cutoff).flatMap((f) => f.rows);
-  console.log(`AER ST49: ${files.filter((f) => f && f.runDate >= cutoff).length} daily files, ${rows.length} activity rows`);
+  log(`AER ST49: ${files.filter((f) => f && f.runDate >= cutoff).length} daily files, ${rows.length} activity rows`);
 
   // ST1 licence → surface location. Licences expire after a year if not drilled, so the
   // last two calendar years + this year's monthly archives + this week's dailies cover it.
@@ -74,7 +86,7 @@ async function albertaEvents() {
   for (const z of zips) {
     const url = new URL(z.replace(/^\/data\//, '/prd/data/'), 'https://static.aer.ca/').href;
     const buf = await cached(z.split('/').pop(), url);
-    if (!buf) { console.warn(`  missing ${url}`); continue; }
+    if (!buf) { log(`  missing ${url}`); continue; }
     const walk = (b) => {                       // yearly archives hold monthly zips
       for (const f of unzip(b)) {
         if (/\.zip$/i.test(f.name)) walk(f.data);
@@ -85,8 +97,7 @@ async function albertaEvents() {
   }
   // The AER only keeps this week's daily files online and publishes the monthly archive
   // weeks later, so remember every daily file we have seen to bridge that gap.
-  const dailyFile = new URL('st1-daily.json', CACHE);
-  const daily = existsSync(dailyFile) ? JSON.parse(readFileSync(dailyFile, 'utf8')) : {};
+  const daily = (await store.get('st1-daily.json')) || {};
   for (const d of ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']) {
     const t = await get(`https://static.aer.ca/prd/data/well-lic/WELLS${d}.TXT`);
     if (t) for (const r of parseST1(t)) daily[r.licence] = r;
@@ -94,8 +105,8 @@ async function albertaEvents() {
   for (const [k, r] of Object.entries(daily)) {
     if (!surface.has(k)) surface.set(k, r);
   }
-  writeFileSync(dailyFile, JSON.stringify(daily));
-  console.log(`AER ST1: ${surface.size} licences indexed from ${zips.length} archives + ${Object.keys(daily).length} remembered daily records`);
+  await store.set('st1-daily.json', daily);
+  log(`AER ST1: ${surface.size} licences indexed from ${zips.length} archives + ${Object.keys(daily).length} remembered daily records`);
 
   let surf = 0, bh = 0;
   const events = [];
@@ -119,7 +130,7 @@ async function albertaEvents() {
       loc: where, acc, lat: loc?.lat, lon: loc?.lon,
     });
   }
-  console.log(`  located: ${surf} at surface LSD, ${bh} at bottom-hole LSD (fallback)`);
+  log(`  located: ${surf} at surface LSD, ${bh} at bottom-hole LSD (fallback)`);
   return events;
 }
 
@@ -128,7 +139,7 @@ async function bcEvents() {
   const html = await get('https://iris.bcogc.ca/rig_list/rig_activity_list.html');
   const { reportDate, rows } = parseBCRigList(html);
   const active = rows.filter((r) => r.rigName && r.date && r.date >= cutoff);
-  console.log(`BCER rig list (${reportDate}): ${rows.length} rows, ${active.length} with a rig`);
+  log(`BCER rig list (${reportDate}): ${rows.length} rows, ${active.length} with a rig`);
 
   const wells = new Map();
   const was = [...new Set(active.map((r) => r.wa))];
@@ -139,7 +150,7 @@ async function bcEvents() {
     const j = JSON.parse(await get(url));
     for (const f of j.features || []) wells.set(f.attributes.WELL_AUTHORITY_NUMBER, { ...f.attributes, ...f.geometry });
   }
-  console.log(`  BCER surface holes found for ${wells.size}/${was.length} WAs`);
+  log(`  BCER surface holes found for ${wells.size}/${was.length} WAs`);
 
   return active.map((r) => {
     const w = wells.get(r.wa);
@@ -162,11 +173,18 @@ async function bcEvents() {
 const titleCase = (s) => s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 
 // ------------------------------------------------------------------ merge
+/**
+ * Fetch and merge both provinces. Resolves to { generated, windowDays, sources, rigs };
+ * throws if neither province could be read.
+ */
+export async function buildRigData({ days = 60, log: logFn = console.log, store: st = fileStore } = {}) {
+log = logFn; store = st; DAYS = days; today = new Date(); cutoff = isoDay(new Date(today - DAYS * 864e5));
+loadGrid();
 const [ab, bc] = await Promise.all([
-  albertaEvents().catch((e) => { console.error('Alberta failed:', e.message); return null; }),
-  bcEvents().catch((e) => { console.error('BC failed:', e.message); return null; }),
+  albertaEvents().catch((e) => { log('Alberta failed: ' + e.message); return null; }),
+  bcEvents().catch((e) => { log('BC failed: ' + e.message); return null; }),
 ]);
-if (!ab && !bc) { console.error('No data sources succeeded; leaving existing rigs.json untouched.'); process.exit(1); }
+if (!ab && !bc) throw new Error('No data sources succeeded');
 
 const round = (v) => (v == null ? null : Math.round(v * 1e5) / 1e5);
 const all = [...(ab || []), ...(bc || [])];
@@ -206,5 +224,20 @@ const data = {
   },
   rigs,
 };
-writeFileSync(OUT, JSON.stringify(data));
-console.log(`\nwrote ${rigs.length} rigs (${rigs.filter((r) => r.prov === 'AB').length} AB / ${rigs.filter((r) => r.prov === 'BC').length} BC) → public/data/rigs.json`);
+return data;
+}
+
+// ------------------------------------------------------------------ command line
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const days = +(args[args.indexOf('--days') + 1] || 0) || 60;
+  try {
+    const data = await buildRigData({ days });
+    writeFileSync(OUT, JSON.stringify(data));
+    const n = (p) => data.rigs.filter((r) => r.prov === p).length;
+    console.log(`\nwrote ${data.rigs.length} rigs (${n('AB')} AB / ${n('BC')} BC) → public/data/rigs.json`);
+  } catch (e) {
+    console.error(e.message + '; leaving existing rigs.json untouched.');
+    process.exit(1);
+  }
+}

@@ -1,6 +1,6 @@
 {
-  "name": "Where Is This Rig",
-  "short_name": "WhereIsRig",
+  "name": "GoToRig",
+  "short_name": "GoToRig",
   "description": "Free rig locator and LSD / NTS converter for Alberta and BC.",
   "start_url": "./",
   "scope": "./",

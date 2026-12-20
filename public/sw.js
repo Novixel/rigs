@@ -1,8 +1,10 @@
-// Offline support: the app shell and LSD grid work with no signal; rig data is
-// network-first so it's fresh when possible; visited map tiles are kept for the field.
+// Offline support: the app shell and LSD grid work with no signal; rig data (the live API or the
+// published file) and the alias list are network-first, so they're fresh when possible and the
+// last copy works with no signal; visited map tiles are kept for the field. Saved sites and
+// routes live in localStorage and never need the network.
 const VERSION = 'v5';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles'; // prefixed: novixel.ca is shared with other apps
-const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'manifest.webmanifest',
+const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'fresh.js', 'aliases.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'icons/icon.svg', 'icons/icon-192.png',
   'data/dls-townships.json'];
 const MAX_TILES = 1500;
@@ -21,8 +23,10 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin === location.origin && url.pathname.endsWith('/data/rigs.json')) {
+  if (url.origin === location.origin && (url.pathname.endsWith('/data/rigs.json') || /\/api\/(rigs|aliases)$/.test(url.pathname))) {
     e.respondWith(networkFirst(req, DATA));
+  } else if (url.origin === location.origin && url.pathname.includes('/api/')) {
+    return;   // anything else from the API: straight to the network
   } else if (url.origin === location.origin) {
     e.respondWith(staleWhileRevalidate(req, SHELL));
   } else if (/tile\.openstreetmap\.org|arcgisonline\.com|geospatial\.alberta\.ca\/.*\/export/.test(req.url)) {

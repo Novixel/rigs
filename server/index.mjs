@@ -1,0 +1,128 @@
+// GoToRig server: the app (public/) plus a small API, on Railway.
+//   GET /api/rigs      current rigs from Postgres, each with { fresh: { score, level, probablyMoved, reason } };
+//                      falls back to the bundled public/data/rigs.json when the database has nothing
+//   GET /api/aliases   road / rig / operator nicknames (table `aliases`)
+//   GET /api/health    { ok, db, rigs, lastRun }
+// No accounts, no tracking: saved sites and routes stay on the phone.
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
+import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb } from './db.mjs';
+import { runIngest } from './ingest.mjs';
+import { freshness } from '../public/fresh.js';
+import { DEFAULT_ALIASES } from '../public/aliases.js';
+
+const ROOT = fileURLToPath(new URL('../public/', import.meta.url));
+const PORT = +process.env.PORT || 8080;
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+};
+const SQUEEZE = /^(text\/|application\/(json|manifest)|image\/svg)/;
+const BASE_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' };
+
+let dbReady = false;
+
+// ------------------------------------------------------------------ responses
+function send(req, res, status, body, type, headers = {}) {
+  let buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const h = { ...BASE_HEADERS, 'Content-Type': type, Vary: 'Accept-Encoding', ...headers };
+  if (buf.length > 1024 && SQUEEZE.test(type) && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    buf = h['X-Gz'] || gzipSync(buf, { level: 6 });
+    h['Content-Encoding'] = 'gzip';
+  }
+  delete h['X-Gz'];
+  h['Content-Length'] = buf.length;
+  res.writeHead(status, h);
+  res.end(req.method === 'HEAD' ? undefined : buf);
+}
+const json = (req, res, status, obj, headers = {}) => send(req, res, status, JSON.stringify(obj), TYPES['.json'], { 'Cache-Control': 'no-cache', ...headers });
+
+// ------------------------------------------------------------------ static files
+const fileCache = new Map();   // path -> { mtime, buf, gz }
+async function serveStatic(req, res, path) {
+  if (path.endsWith('/')) path += 'index.html';
+  const file = normalize(join(ROOT, path));
+  if (!file.startsWith(ROOT) || file.slice(ROOT.length).split(sep).some((p) => p.startsWith('.'))) return json(req, res, 404, { error: 'not found' });
+  let st;
+  try { st = await stat(file); } catch { return send(req, res, 404, 'not found', TYPES['.txt']); }
+  if (!st.isFile()) return send(req, res, 404, 'not found', TYPES['.txt']);
+  let c = fileCache.get(file);
+  if (!c || c.mtime !== st.mtimeMs) {
+    const buf = await readFile(file);
+    const type = TYPES[extname(file)] || 'application/octet-stream';
+    c = { mtime: st.mtimeMs, buf, type, gz: SQUEEZE.test(type) && buf.length > 1024 ? gzipSync(buf, { level: 9 }) : null, etag: `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"` };
+    fileCache.set(file, c);
+  }
+  if (req.headers['if-none-match'] === c.etag) { res.writeHead(304, { ...BASE_HEADERS, ETag: c.etag }); return res.end(); }
+  // The service worker does the offline caching; the browser should always check for a new app.
+  const cache = /^\/(vendor|icons)\//.test(path) ? 'public, max-age=86400' : 'no-cache';
+  send(req, res, 200, c.buf, c.type, { 'Cache-Control': cache, ETag: c.etag, ...(c.gz ? { 'X-Gz': c.gz } : {}) });
+}
+
+// ------------------------------------------------------------------ API
+let rigsCache = { at: 0, body: null };
+async function bundledRigs() { return JSON.parse(await readFile(join(ROOT, 'data', 'rigs.json'), 'utf8')); }
+async function rigsPayload() {
+  if (rigsCache.body && Date.now() - rigsCache.at < 60_000) return rigsCache.body;
+  let data = null, live = false;
+  if (dbReady) {
+    try { data = await currentRigs(); live = !!data; } catch (e) { console.error('rigs from db:', e.message); }
+  }
+  if (!data) data = await bundledRigs();
+  const now = Date.now();
+  const body = JSON.stringify({ ...data, live, served: new Date(now).toISOString(), rigs: data.rigs.map((r) => ({ ...r, fresh: freshness(r, now) })) });
+  rigsCache = { at: now, body };
+  return body;
+}
+
+async function api(req, res, path) {
+  if (path === '/api/rigs') return send(req, res, 200, await rigsPayload(), TYPES['.json'], { 'Cache-Control': 'no-cache' });
+  if (path === '/api/aliases') {
+    let list = null;
+    if (dbReady) { try { list = await activeAliases(); } catch (e) { console.error('aliases:', e.message); } }
+    return json(req, res, 200, { aliases: list || DEFAULT_ALIASES, live: !!list });
+  }
+  if (path === '/api/health') {
+    let runs = [];
+    if (dbReady) { try { runs = await lastRuns(3); } catch { /* reported as db: false below */ } }
+    const last = runs.find((r) => r.ok);
+    return json(req, res, 200, { ok: true, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count, error: r.error })) });
+  }
+  return json(req, res, 404, { error: 'not found' });
+}
+
+// ------------------------------------------------------------------ server
+const server = createServer(async (req, res) => {
+  try {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
+    let path;
+    try { path = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
+    if (path.startsWith('/api/')) return await api(req, res, path);
+    return await serveStatic(req, res, path);
+  } catch (e) {
+    console.error(req.url, e);
+    if (!res.headersSent) json(req, res, 500, { error: 'server error' }); else res.end();
+  }
+});
+
+async function boot() {
+  if (db()) {
+    try { dbReady = await migrate(); console.log('database ready'); } catch (e) { console.error('database unavailable, serving bundled data:', e.message); }
+  } else console.log('no DATABASE_URL: serving bundled data');
+  server.listen(PORT, () => console.log(`GoToRig on :${PORT}`));
+  // First deploy (or the cron service has stopped): fill the database now instead of waiting for the next run.
+  if (dbReady && process.env.INGEST_ON_BOOT !== 'off') {
+    const runs = await lastRuns(10).catch(() => []);
+    const last = runs.find((r) => r.ok);
+    if (!last || Date.now() - new Date(last.finished_at).getTime() > 12 * 3600e3) {
+      console.log('no recent data in the database: ingesting now');
+      runIngest().then((r) => { rigsCache.at = 0; console.log('boot ingest:', JSON.stringify(r)); });
+    }
+  }
+}
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(); closeDb().finally(() => process.exit(0)); });
+boot();

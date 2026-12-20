@@ -8,6 +8,8 @@ import {
   directionsWarnings, parseLandmark,
 } from './sites.js';
 import { buildGraph, followDirections, fetchRoads, findStart } from './follow.js';
+import { freshness as rigFreshness } from './fresh.js';
+import { applyAliases } from './aliases.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -117,10 +119,24 @@ function applyRigs(data) {
   state.byId = new Map(state.rigs.map((r) => [r.id, r]));
   state.index = state.rigs.map((r) => ({ r, ix: indexRig(r) }));
 }
+// Rig data: GoToRig's live API (updated 4x a day), else the published file. Both are cached by
+// the service worker, so the last list you saw still works with no signal.
+async function fetchRigs(opts = {}) {
+  for (const url of ['api/rigs', 'data/rigs.json']) {
+    try {
+      const r = await fetch(url, opts);
+      if (r.ok && /json/.test(r.headers.get('content-type') || '')) { const d = await r.json(); if (Array.isArray(d.rigs)) return d; }
+    } catch { /* try the next one */ }
+  }
+  throw new Error('no rig data');
+}
+// Nicknames for roads, rigs and operators kept on the server (the built-in ones work without it).
+const loadAliases = () => fetch('api/aliases').then((r) => (r.ok ? r.json() : null)).then((d) => d && applyAliases(d.aliases)).catch(() => 0);
 async function loadData() {
   const [rigs, twp] = await Promise.all([
-    fetch('data/rigs.json').then((r) => r.json()).catch(() => null),
+    fetchRigs().catch(() => null),
     fetch('data/dls-townships.json').then((r) => r.json()),
+    loadAliases(),
   ]);
   loadTownships(twp);
   state.gridReady = true;
@@ -128,6 +144,24 @@ async function loadData() {
   drawRigs();
   route();
 }
+// Back online, or back to the app after a while: get the newest data without being asked.
+let lastSync = Date.now();
+async function quietSync() {
+  if (!navigator.onLine || Date.now() - lastSync < 5 * 60e3) return;
+  lastSync = Date.now();
+  try {
+    const before = state.meta?.generated;
+    const data = await fetchRigs({ cache: 'no-store' });
+    loadAliases();
+    if (data.generated !== before) {
+      applyRigs(data); drawRigs();
+      if (state.view.type === 'list' && document.activeElement !== q) render();
+      toast(`Rig data updated (${ago(data.generated)})`);
+    }
+  } catch { /* still offline */ }
+}
+addEventListener('online', () => { lastSync = 0; quietSync(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - lastSync > 60 * 60e3) quietSync(); });
 
 // Refresh: newest published rig data + newest app version. The regulators' servers don't
 // allow browsers to fetch their files directly, so the data comes from our own published copy.
@@ -139,9 +173,9 @@ async function refresh(btn) {
     reloadOnNewVersion = true;
     const reg = await navigator.serviceWorker?.getRegistration();
     reg?.update().catch(() => {});
-    const res = await fetch('data/rigs.json', { cache: 'no-store' });
-    if (!res.ok) throw new Error(res.status);
-    const data = await res.json();
+    const data = await fetchRigs({ cache: 'no-store' });
+    loadAliases();
+    lastSync = Date.now();
     const before = state.meta?.generated;
     applyRigs(data);
     drawRigs();
@@ -357,9 +391,10 @@ function renderList() {
 
 function rigItem(r) {
   const d = state.me ? distKm(state.me, r) : null;
+  const moved = rigFreshness(r).probablyMoved;
   return `<li><button class="item" data-rig="${esc(r.id)}">
     <span class="dot ${freshness(r.date)}"></span>
-    <span class="main"><div class="title">${esc(r.name)}</div>
+    <span class="main"><div class="title">${esc(r.name)}${moved ? ' <span class="tag">moved?</span>' : ''}</div>
       <div class="sub">${esc(r.operator || '')} · ${esc(r.loc || '')}</div></span>
     <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, r)}` : `<b>${esc(r.prov)}</b>`}<br>${ago(r.date)}</span>
   </button></li>`;
@@ -397,6 +432,8 @@ function renderRig(r) {
   const f = freshness(r.date);
   const p = { lat: r.lat, lon: r.lon };
   const d = state.me ? distKm(state.me, p) : null;
+  const fr = rigFreshness(r);
+  const movedNote = fr.probablyMoved ? `<div class="note moved">⚠ Probably moved. ${esc(fr.reason)} Check with the site before you drive.</div>` : '';
   const accNote = r.acc === 'bottomhole'
     ? '<div class="note">Surface location not published yet. This is the well’s bottom-hole LSD, and the lease can be 1–3 km away. Check the satellite view.</div>' : '';
   const where = describePoint(r.lat, r.lon);
@@ -405,9 +442,9 @@ function renderRig(r) {
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ All rigs</button>
     <h2>${esc(r.name)}</h2>
-    <div class="status"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
+    <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
     <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${accNote}
+    ${movedNote}${accNote}
     ${actionButtons(p, r.loc || '')}
     <dl class="facts">
       <dt>Operator</dt><dd>${esc(r.operator)}</dd>
@@ -822,7 +859,7 @@ function flyTo(p, z) {
 
 function footer() {
   const m = state.meta;
-  return `<div class="foot">Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  return `<div class="foot"><b>GoToRig</b> · free, no account, no tracking. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.</div>`;
 }

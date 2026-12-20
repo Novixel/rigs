@@ -1,17 +1,22 @@
 {
-  "name": "where-is-this-rig",
+  "name": "gotorig",
   "version": "0.1.0",
   "private": true,
-  "description": "Free rig locator and LSD / NTS converter for Alberta and BC, built on public regulator data.",
+  "description": "GoToRig: free rig locator and LSD / NTS converter for Alberta and BC, built on public regulator data.",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
+    "start": "node server/index.mjs",
+    "ingest": "node server/ingest.mjs",
+    "serve": "node scripts/serve.mjs",
     "data": "node scripts/build-data.mjs",
     "grid": "node scripts/build-grid.mjs",
-    "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs",
-    "start": "node scripts/serve.mjs",
+    "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs && node test/server.test.mjs",
     "publish:pages": "node scripts/publish-pages.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }

@@ -99,6 +99,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   user-select: all; word-break: break-word; }
 .loc small { display: block; font: 13px system-ui, sans-serif; color: var(--muted); letter-spacing: 0; user-select: text; }
 .note { font-size: 13px; color: var(--recent); margin: 6px 0; }
+.note.moved { color: #ffb35c; font-weight: 600; font-size: 14px; }
+.tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; border: 1px solid #6b4a1e; color: #ffb35c;
+  font-size: 11px; font-weight: 600; vertical-align: 2px; }
+.foot b { color: var(--text); }
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0 10px; }
 .btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; border-radius: 12px; padding: 6px 10px;
   border: 1px solid var(--line); background: var(--card-2); color: var(--text); text-decoration: none; font-weight: 600; text-align: center; min-width: 0; }

@@ -1,4 +1,4 @@
-# Where Is This Rig
+# GoToRig
 
 A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built only on public regulator data.
 
