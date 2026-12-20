@@ -183,5 +183,23 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
   check('move: a damaged link imports nothing', decodeMove('not-base64!') === null && decodeMove(encodeMove({})) === null);
 }
 
+// ------------------------------------------------------------------ who is asking; rig pages for search
+{
+  const { isCloudflare, clientIp, rigSeo, seoHead, appPage, sitemapXml } = await import('../server/web.mjs');
+  check('ip: Cloudflare addresses recognised, others not', isCloudflare('172.70.1.2') && isCloudflare('104.16.0.1') && isCloudflare('2606:4700:10::ac43:1')
+    && isCloudflare('::ffff:162.158.3.4') && !isCloudflare('8.8.8.8') && !isCloudflare('2001:db8::1') && !isCloudflare('nonsense') && !isCloudflare(''));
+  const req = (h, peer = '10.0.0.1') => ({ headers: h, socket: { remoteAddress: peer } });
+  check('ip: through Cloudflare, the visitor is CF-Connecting-IP', clientIp(req({ 'x-real-ip': '172.70.1.2', 'cf-connecting-ip': '24.64.1.1' })) === '24.64.1.1');
+  check('ip: straight to Railway, a made-up CF-Connecting-IP is ignored', clientIp(req({ 'x-real-ip': '203.0.113.9', 'cf-connecting-ip': '1.2.3.4' })) === '203.0.113.9');
+  check('ip: no proxy headers = the connection itself', clientIp(req({}, '::ffff:127.0.0.1')) === '127.0.0.1');
+  const evil = { id: 'X-1', name: 'Rig <script>alert(1)</script>', operator: 'Bad "Co" Ltd', loc: '1-2-3-4 W5', prov: 'AB', activity: 'Spud', date: '2026-12-01T08:00', well: '<b>W</b>', fresh: { ageDays: 19 } };
+  const seo = rigSeo(evil), page = appPage('<head><!--seo-->old<!--/seo--><!--ld-->x<!--/ld--></head><div id="panel"><!--intro-->old<!--/intro--></div>',
+    { head: seoHead({ title: seo.title, desc: seo.desc, url: 'https://gotorig.ca/r/X-1' }), intro: seo.intro });
+  check('rig page: names are escaped in title, tags and text', !page.includes('<script>alert') && page.includes('Rig &lt;script&gt;') && !page.includes('<b>W</b>') && !page.includes('old') && !page.includes('<!--ld-->'), page.slice(0, 300));
+  check('rig page: description says where, for whom and when', /^Where is Rig <script>alert\(1\)<\/script>\? At 1-2-3-4 W5 in Alberta for Bad "Co" \(Spud, reported Dec\.? 1, 2026, 19 d ago\)/.test(seo.desc), seo.desc);
+  const sm = sitemapXml([{ id: 'A&B', date: '2026-12-01T08:00' }, { id: 'A&B' }, { id: '' }], '2026-12-20T01:00:00Z');
+  check('sitemap: escaped, no duplicates, dates', sm.includes('<loc>https://gotorig.ca/r/A%26B</loc><lastmod>2026-12-01</lastmod>') && (sm.match(/<url>/g) || []).length === 2 && sm.includes('<lastmod>2026-12-20</lastmod>'));
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

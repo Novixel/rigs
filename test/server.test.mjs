@@ -61,7 +61,24 @@ try {
   check('server: health says no database', h.ok && h.db === false);
   const page = await fetch(`${base}/`);
   const html = await page.text();
-  check('server: serves the app', page.ok && /<title>GoToRig<\/title>/.test(html) && page.headers.get('cache-control') === 'no-cache');
+  check('server: serves the app', page.ok && /<title>GoToRig: find drilling rigs in Alberta and BC<\/title>/.test(html) && page.headers.get('cache-control') === 'no-cache');
+  const hd = (k) => page.headers.get(k) || '';
+  check('server: security headers (CSP, HSTS, no framing, nosniff, permissions)', /default-src 'self'/.test(hd('content-security-policy')) && /frame-ancestors 'none'/.test(hd('content-security-policy'))
+    && !/cloudflareinsights|google/.test(hd('content-security-policy')) && /max-age=\d+/.test(hd('strict-transport-security')) && hd('x-frame-options') === 'DENY'
+    && hd('x-content-type-options') === 'nosniff' && /geolocation=\(self\)/.test(hd('permissions-policy')), hd('content-security-policy'));
+  check('server: home page SEO: description, canonical, social preview, structured data', /<meta name="description" content="Free rig locator/.test(html)
+    && html.includes('<link rel="canonical" href="https://gotorig.ca/">') && html.includes('og:image" content="https://gotorig.ca/icons/social.png"')
+    && html.includes('twitter:card" content="summary_large_image"') && /"@type":"WebApplication"/.test(html) && /<h1>Find drilling rigs in Alberta and BC<\/h1>/.test(html));
+  check('server: no analytics or tag on the page', !/googletagmanager|gtag\(|google-analytics|cloudflareinsights/.test(html));
+  const robots = await (await fetch(`${base}/robots.txt`)).text();
+  check('server: robots.txt allows the site, keeps out /api/, points at the sitemap', /User-agent: \*/.test(robots) && /Disallow: \/api\//.test(robots) && /Sitemap: https:\/\/gotorig\.ca\/sitemap\.xml/.test(robots));
+  const sm = await fetch(`${base}/sitemap.xml`), smx = await sm.text();
+  check('server: sitemap.xml lists the home page and a page per rig', sm.ok && /xml/.test(sm.headers.get('content-type')) && smx.includes('<loc>https://gotorig.ca/</loc>') && (smx.match(/<loc>https:\/\/gotorig\.ca\/r\//g) || []).length > 100, smx.slice(0, 300));
+  check('server: /favicon.ico answers', (await fetch(`${base}/favicon.ico`)).ok);
+  const rw = await fetch(`${base}/r/X?y=1`, { headers: { 'x-forwarded-host': 'gotorig.up.railway.app' }, redirect: 'manual' });
+  check('server: the Railway address sends people to gotorig.ca, the API still answers there', rw.status === 301 && rw.headers.get('location') === 'https://gotorig.ca/r/X?y=1'
+    && (await fetch(`${base}/api/ready`, { headers: { 'x-forwarded-host': 'gotorig.up.railway.app' } })).ok);
+  check('server: health shows no error text', !JSON.stringify(h).includes('"error"'));
   const raw = await fetch(`${base}/data/dls-townships.json`, { headers: { 'Accept-Encoding': 'gzip' } });
   check('server: big files are gzipped', raw.headers.get('content-encoding') === 'gzip' || raw.headers.get('content-length') === null);
   const etag = raw.headers.get('etag');
@@ -72,10 +89,16 @@ try {
   const one = rigs.rigs.find((r) => r.loc);
   const prev = await fetch(`${base}/r/${encodeURIComponent(one.id)}`);
   const ph = await prev.text();
-  check('server: /r/<rig> is a link preview that opens the rig', prev.ok && ph.includes(`og:title" content="${one.name}`) && ph.includes(`#rig=${encodeURIComponent(one.id)}`) && /og:description" content="[^"]*\d+ d ago/.test(ph), ph.slice(0, 400));
-  check('server: unknown rig preview still opens the app', /Rig not found/.test(await (await fetch(`${base}/r/NOPE-1`)).text()));
+  check('server: /r/<rig> is the app with the rig\'s own title, description, canonical and opening text', prev.ok && ph.includes(`<title>${one.name}`) && ph.includes(`og:title" content="${one.name}`)
+    && ph.includes(`<link rel="canonical" href="https://gotorig.ca/r/${encodeURIComponent(one.id)}">`) && /og:description" content="Where is [^"]*\d+ d ago/.test(ph)
+    && ph.includes(`<h1>${one.name}</h1>`) && ph.includes('<script type="module" src="app.js">') && !ph.includes('"@type":"WebApplication"') && !/name="robots"/.test(ph), ph.slice(0, 600));
+  const nope = await fetch(`${base}/r/NOPE-1`), nh = await nope.text();
+  check('server: an unknown rig is a 404 the app still opens, kept out of search', nope.status === 404 && /<meta name="robots" content="noindex">/.test(nh) && nh.includes('src="app.js"'));
   const sh = await (await fetch(`${base}/s/?t=${encodeURIComponent('<script>x</script> Pad 7')}&l=7-22-68-6%20W6`)).text();
   check('server: /s/ site preview, escaped, keeps #share for the app', sh.includes('&lt;script&gt;x&lt;/script&gt; Pad 7') && !sh.includes('<script>x') && sh.includes("startsWith('#share=')"));
+  const shr = await fetch(`${base}/s/?t=Pad`);
+  const nonce = /nonce-([A-Za-z0-9+/=]+)/.exec(shr.headers.get('content-security-policy') || '')?.[1];
+  check('server: /s/ kept out of search; its one script runs by nonce', shr.headers.get('x-robots-tag') === 'noindex' && nonce && (await shr.text()).includes(`<script nonce="${nonce}">`));
   const cfg = await (await fetch(`${base}/api/config`)).json();
   check('server: /api/config (no Turnstile key, no corrections without a database, ads off)', cfg.turnstileSiteKey === null && cfg.corrections === false && cfg.ad === null);
   const post = (body, ct = 'application/json') => fetch(`${base}/api/suggestions`, { method: 'POST', headers: { 'content-type': ct }, body });

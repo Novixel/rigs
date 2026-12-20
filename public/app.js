@@ -213,6 +213,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 // allow browsers to fetch their files directly, so the data comes from our own published copy.
 let reloadOnNewVersion = false;
 navigator.serviceWorker?.addEventListener('controllerchange', () => { if (reloadOnNewVersion) location.reload(); });
+// Drawn, not a ↻ character: phones without that symbol in their main font spend up to a second
+// hunting for one the first time the list is drawn.
+const REFRESH_ICON = '<svg class="ico" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 async function refresh(btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
   try {
@@ -233,10 +236,17 @@ async function refresh(btn) {
 }
 
 let shown = null;               // rigs currently drawn (null = all visible)
+// Drawing every pin is the slowest thing the app does on a phone, and the list is redrawn far more
+// often than the pins change (every keystroke, every setting): only redraw when something did.
+let drawn = { key: '', rigs: null };
 function drawRigs(list = shown) {
   shown = list;
+  const labels = map.getZoom() >= 10;
+  const key = `${labels}|${state.filter}|${list ? list.map((r) => r.id).join() : '*'}`;
+  if (key === drawn.key && drawn.rigs === state.rigs) return;
+  drawn = { key, rigs: state.rigs };
   rigLayer.clearLayers();
-  const labels = map.getZoom() >= 10, markers = [];
+  const markers = [];
   for (const r of list || visibleRigs()) {
     const f = freshness(r.date);
     const m = L.marker([r.lat, r.lon], {
@@ -356,15 +366,20 @@ function go(view, { push = true } = {}) {
   if (state.pick) endPick();
   state.view = view;
   if (push) {
-    const h = view.type === 'rig' ? `#rig=${encodeURIComponent(view.id)}`
-      : view.type === 'place' ? `#q=${encodeURIComponent(view.query)}`
-        : view.type === 'sites' ? '#sites'
-          : view.type === 'signup' ? '#signup'
-          : view.type === 'site' && !view.shared ? `#site=${encodeURIComponent(view.id)}` : '#';
-    if (location.hash !== h) history.pushState(null, '', h === '#' ? location.pathname + location.search : h);
+    // A rig has its own address (/r/<id>: a real page, so it can be shared and found by search);
+    // everything else lives after the # on the home page.
+    const url = view.type === 'rig' ? `/r/${encodeURIComponent(view.id)}`
+      : view.type === 'place' ? `/#q=${encodeURIComponent(view.query)}`
+        : view.type === 'sites' ? '/#sites'
+          : view.type === 'signup' ? '/#signup'
+            : view.type === 'site' && !view.shared ? `/#site=${encodeURIComponent(view.id)}` : '/';
+    if (location.pathname + location.hash !== url) history.pushState({ inApp: true }, '', url);
   }
   render();
 }
+// "‹ Back" inside the app; someone who came straight to this page (a search result, a shared
+// link) goes to the rig list instead of back out of GoToRig.
+const goBack = () => (history.state?.inApp ? history.back() : go({ type: 'list' }));
 function goPlace(loc, query) {
   if (!state.gridReady && loc.type === 'dls') return toast('Loading grid…');
   const g = locate(loc);
@@ -374,6 +389,14 @@ function goPlace(loc, query) {
 function route() {
   const raw = location.hash.slice(1);
   const h = decodeURIComponent(raw);
+  const path = location.pathname.match(/^\/r\/([^/]+)\/?$/);
+  if (path && !raw) {   // gotorig.ca/r/<id>
+    const id = decodeURIComponent(path[1]);
+    if (state.byId.has(id)) return go({ type: 'rig', id }, { push: false });
+    history.replaceState(null, '', '/');
+    toast('That rig isn’t on the current list. It may have finished its well; search for it by name.', 6000);
+    return go({ type: 'list' }, { push: false });
+  }
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
@@ -405,9 +428,12 @@ function route() {
 }
 addEventListener('popstate', route);
 
+const HOME_TITLE = 'GoToRig: find drilling rigs in Alberta and BC';
 function render() {
   focusLayer.clearLayers();
   const v = state.view;
+  const rig = v.type === 'rig' && state.byId.get(v.id);
+  document.title = rig ? `${rig.name}: rig location | GoToRig` : HOME_TITLE;
   if (v.type === 'rig') return renderRig(state.byId.get(v.id));
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
@@ -435,15 +461,19 @@ function renderList() {
   if (!text) {
     html += `<div class="toprow">
       <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
-      <button class="btn small" data-refresh>↻ Refresh data</button></div>`;
+      <button class="btn small" data-refresh>${REFRESH_ICON} Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
     <span${m && ageDays(m.generated) > 2 ? ' class="old" title="Rig data is published daily. Tap Refresh data, or check with the site."' : ''}>${m ? (ageDays(m.generated) > 2 ? '⚠ ' : '') + 'Data from ' + ago(m.generated) : 'Loading…'}</span></div>`;
   html += `<div class="chips">${[['all', 'All'], ['AB', 'Alberta'], ['BC', 'BC'], ...contractors.slice(0, 14).map(([c, n]) => [c, `${c} ${n}`])]
     .map(([k, label]) => `<button class="chip ${state.filter === k ? 'on' : ''}" data-filter="${esc(k)}">${esc(label)}</button>`).join('')}</div>`;
   if (!hits.length && !loc) html += `<div class="empty">${state.rigs.length ? 'No rigs match. Try a rig number (“PD 534”), a company, or an LSD like 15-31-42-6 W5.' : 'Loading rigs…'}</div>`;
-  html += '<ul class="list">' + hits.slice(0, 150).map(rigItem).join('') + '</ul>';
-  if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
+  const listKey = text + '|' + state.filter;
+  if (state.listKey !== listKey) { state.listKey = listKey; state.listMax = LIST_STEP; }
+  const shown = Math.min(hits.length, state.listMax, 150);
+  html += '<ul class="list">' + hits.slice(0, shown).map(rigItem).join('') + '</ul>';
+  if (hits.length > shown && shown < 150) html += `<div class="actions"><button class="btn wide" data-more>Show ${Math.min(hits.length, 150) - shown > LIST_STEP ? LIST_STEP + ' more' : 'all ' + Math.min(hits.length, 150)} (${hits.length} rigs)</button></div>`;
+  else if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
   if (supporter()?.on && !signedUp() && localStorage.getItem(BAR_KEY)) {
     html += '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>';
   }
@@ -451,6 +481,7 @@ function renderList() {
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
+  on('[data-more]', 'click', () => { const y = panel().scrollTop; state.listMax += LIST_STEP; render(); panel().scrollTop = y; });
   on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
   on('[data-refresh]', 'click', (b) => refresh(b));
   on('[data-filter]', 'click', (b) => {
@@ -462,6 +493,7 @@ function renderList() {
   bindRigItems();
 }
 
+const LIST_STEP = 40;   // rigs drawn at first; a long list is slow to lay out on a phone
 function rigItem(r) {
   const d = state.me ? distKm(state.me, r) : null;
   const moved = rigFreshness(r).probablyMoved;
@@ -497,7 +529,7 @@ function shareUrl() {
 function bindActions(title, saveFields) {
   on('[data-copy]', 'click', (b) => copyText(b.dataset.copy));
   on('[data-share]', 'click', () => shareLink(title, shareUrl()));
-  on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
+  on('[data-back]', 'click', goBack);
   on('[data-open-site]', 'click', (b) => go({ type: 'site', id: b.dataset.openSite }));
   on('[data-save]', 'click', () => {
     const s = addSite(saveFields);
@@ -799,7 +831,7 @@ function renderSite(s, v) {
     () => { v.teach = false; render(); }), () => { v.teach = false; render(); });
   on('[data-share-site]', 'click', () => shareLink(s.name, state.server
     ? `${location.origin}/s/?${new URLSearchParams({ t: s.name.slice(0, 80), l: (s.loc || '').slice(0, 80) })}#share=${encodeShare(s)}`
-    : `${location.origin}${location.pathname}#share=${encodeShare(s)}`, `${s.name}: location, notes and route`));
+    : `${location.origin}/#share=${encodeShare(s)}`, `${s.name}: location, notes and route`));
   on('[data-keep]', 'click', () => {
     const copy = cleanSite({ ...s, updated: Date.now() });
     state.sites = [...state.sites.filter((x) => x.id !== copy.id), copy];
@@ -1098,7 +1130,7 @@ function renderSignup() {
     ${donateUrl() ? `<a class="btn wide" href="${esc(donateUrl())}" target="_blank" rel="noopener">♥ Donate to keep GoToRig free</a>` : ''}
     ${footer()}
   </div>`;
-  on('[data-back]', 'click', () => (history.length > 1 ? history.back() : go({ type: 'list' })));
+  on('[data-back]', 'click', goBack);
   const form = panel().querySelector('[data-signup]');
   if (!form) return;
   botCheck(form.querySelector('.ts')).then((id) => { if (id != null) form.dataset.ts = id; });
@@ -1116,7 +1148,7 @@ function renderSignup() {
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
       localStorage.setItem(SIGNED_KEY, new Date().toISOString());
-      toast(j.already ? 'You were already on the list. Thanks!' : 'You’re on the list. Thanks!', 4000);
+      toast('You’re on the list. Thanks!', 4000);
       showSupporter();
       render();
     } catch (err) {
