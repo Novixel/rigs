@@ -10,6 +10,8 @@
 //   GET /api/config    { turnstileSiteKey, corrections, ad } (ad: null unless ADS_ENABLED=1, see ads.mjs)
 //   POST /api/signup   launch news by email (supporter bar; see supporter.mjs)
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
+//   GET  /api/checkins      site check-ins: sites crews have reported on in the last 60 days (server/checkins.mjs)
+//   POST /api/checkins      "Is this an active site?" answered on site; POST /api/checkins/note adds a note to it
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
@@ -25,6 +27,7 @@ import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPag
 import { supporterConfig, cleanEmail } from './supporter.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup, kvStore } from './db.mjs';
 import { splitByCell, cellInRange } from './places.mjs';
+import { cleanCheckin, addCheckin, addNote, cleanNote, phoneOk, phoneHash, checkinSites } from './checkins.mjs';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
@@ -122,6 +125,11 @@ async function api(req, res, path) {
     // Changes weekly: phones and Cloudflare may keep a square for an hour.
     return send(req, res, 200, cells.get(`${lat}/${lon}`) || cells.empty, TYPES['.json'], { 'Cache-Control': 'public, max-age=3600' });
   }
+  if (path === '/api/checkins') {
+    if (!dbReady) return json(req, res, 200, { sites: [], live: false });
+    if (!checkinCache.body || Date.now() - checkinCache.at > 60_000) checkinCache = { at: Date.now(), body: JSON.stringify({ sites: await checkinSites(), live: true }) };
+    return send(req, res, 200, checkinCache.body, TYPES['.json'], { 'Cache-Control': 'no-cache' });
+  }
   if (path === '/api/rigs') return send(req, res, 200, await rigsPayload(), TYPES['.json'], { 'Cache-Control': 'no-cache' });
   if (path === '/api/aliases') {
     let list = null;
@@ -149,12 +157,12 @@ async function api(req, res, path) {
 // stored), and Cloudflare Turnstile when TURNSTILE_SECRET is set.
 const SALT = Math.random().toString(36);
 const recent = new Map();   // hash -> [times]
-function limited(req, kind = 'fix') {
+function limited(req, kind = 'fix', max = 6) {
   const ip = clientIp(req);   // CF-Connecting-IP only counts when the request really came through Cloudflare
   const k = kind + createHash('sha256').update(SALT + ip).digest('base64url').slice(0, 16);
   const now = Date.now(), list = (recent.get(k) || []).filter((t) => now - t < 864e5);
   if (recent.size > 5000) recent.clear();
-  if (list.length >= 6) return true;
+  if (list.length >= max) return true;
   list.push(now); recent.set(k, list);
   return false;
 }
@@ -186,6 +194,33 @@ async function suggestion(req, res) {
   if (error) return json(req, res, 400, { error });
   const id = await addSuggestion(x);
   return json(req, res, 201, { ok: true, id });
+}
+
+// ------------------------------------------------------------------ site check-ins
+// One tap from a crew on site, so no bot check: the phone must be near the site, each address
+// gets 20 a day, and it takes 3 different phones to confirm anything (server/checkins.mjs).
+let checkinCache = { at: 0, body: null };
+async function checkin(req, res, path) {
+  if (!dbReady) return json(req, res, 503, { error: 'Check-ins aren’t available right now.' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req, 2048); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  if (path === '/api/checkins/note') {
+    const id = Number(b.id), note = cleanNote(b.note);
+    if (!Number.isInteger(id) || !phoneOk(b.phone)) return json(req, res, 400, { error: 'Please reload GoToRig and try again.' });
+    if (!note) return json(req, res, 400, { error: 'Write a note first.' });
+    if (limited(req, 'note', 20)) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+    if (!(await addNote(id, phoneHash(b.phone), note))) return json(req, res, 404, { error: 'That check-in can’t take a note any more.' });
+    checkinCache.at = 0;
+    return json(req, res, 200, { ok: true, note });
+  }
+  const { x, error } = cleanCheckin(b);
+  if (error) return json(req, res, 400, { error });
+  if (limited(req, 'checkin', 20)) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+  const { id, siteId } = await addCheckin(x);
+  checkinCache.at = 0;
+  const site = (await checkinSites()).find((s) => s.id === siteId) || null;
+  return json(req, res, 201, { ok: true, id, site });
 }
 
 // ------------------------------------------------------------------ launch news sign-ups (supporter bar)
@@ -252,6 +287,7 @@ const server = createServer(async (req, res) => {
     try { url = new URL(req.url, 'http://x'); path = decodeURIComponent(url.pathname); } catch { return json(req, res, 400, { error: 'bad url' }); }
     if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
+    if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();

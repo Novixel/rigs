@@ -333,3 +333,35 @@ body.kb-open.has-bar #map { top: 0; }
 .drive-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .drive-head .back { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-head span { flex: none; color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+
+/* ---------------------------------------------------------------- the small question card (check-ins, directions) */
+.ask { position: fixed; z-index: 1900; left: 50%; top: calc(70px + var(--safe-t)); transform: translateX(-50%);
+  width: min(420px, calc(100vw - 20px)); background: var(--card); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: 0 8px 28px #0009; padding: 12px 14px 12px; }
+.ask-x { position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; border: 0; background: none; color: var(--muted);
+  font-size: 24px; line-height: 1; cursor: pointer; border-radius: 10px; }
+.ask-q { font-weight: 700; font-size: 16px; padding-right: 36px; }
+.ask-sub { display: block; color: var(--muted); font-size: 13px; margin: 4px 0 8px; }
+.ask-l { display: block; font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
+.ask-row { display: flex; gap: 8px; }
+.ask-row input { flex: 1; min-width: 0; }
+.ask input, .ask textarea { width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px; font: inherit; font-size: 16px; }
+.ask textarea { resize: vertical; }
+.ask-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.ask-btns.two { grid-template-columns: 1fr 1fr; }
+.ask-btns.one { grid-template-columns: 1fr; }
+.ask-btns .btn { min-height: 46px; font-size: 15px; }
+.ask-btns .btn.primary { grid-column: auto; font-size: 15px; }
+.ask-fine { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* ---------------------------------------------------------------- check-in block in rig, site and place views */
+.checkin { border-left: 4px solid var(--ck, var(--line)); background: var(--card-2); border-radius: 10px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
+.checkin.none { border-left-color: var(--line); padding: 6px; }
+.checkin.potential { border-left-style: dashed; }
+.checkin.unsure, .checkin.old { opacity: .7; }
+.checkin .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.checkin .btn { margin-top: 6px; width: 100%; }
+.cknotes { list-style: none; margin: 6px 0 0; padding: 0; }
+.cknotes li { margin: 3px 0; }
+.cknotes span { color: var(--muted); font-size: 12px; }

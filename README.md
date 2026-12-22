@@ -52,6 +52,18 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   track, simplified to at most 600 points, with the site as a blue line; it is included in the site's share link, backups and
   the offline map, and stays on the phone otherwise. An unfinished recording survives a reload. A web page only gets your
   location while it's on screen, so this works with GoToRig in front, not behind Google Maps.
+- **Find a site from directions**: paste written directions into the search bar ("north on Hwy 88 to km 226, right onto the
+  lease road, km 20, km 35 bridge, left at km 41 ...") and the app follows them on the road map, the same way as **Place pins
+  for me**, and saves where they end as a new site with the route. Lease-road km markers count as distances. If it needs more,
+  a small card asks: where you're starting from (a town, a highway landmark, or 📍 Here), and how far before a turn when the
+  directions only give a highway km post. Check the ★ on satellite; **Move the ★** fixes it.
+- **Site check-ins** (`public/checkin.js`, `server/checkins.mjs`): with location on, stopped for 2 minutes on or near a likely
+  site (a rig on the list, a saved site, a well drilled but not completed), a small card asks "Is this an active site?":
+  Drilling now, Completion or Unknown. One tap sends it, then an optional note for the next crew. Reports are "potential"
+  until 3 different phones agree; the newest report wins for that spot; one nobody confirms within 10 days shows greyed
+  out as unsure. Sites show a ring on the map (orange drilling, blue completion, dashed while unconfirmed) and a line in the
+  rig, site or place card. A phone is told apart only by a random id it makes (kept as a hash); its location isn't kept.
+  Notes are public, with links, emails and phone numbers taken out; the ops job lists them, and `OPS_HIDE_NOTES` takes one down.
 - **Map layers** (the **Layers** button, `public/layers.js`): tick what to show over the rigs. All off except the grid; choices
   are kept on the phone. Sources and licences: `docs/RESEARCH.md`.
   - **Lease roads**: the Government of Alberta's access and facility roads and the BC Energy Regulator's oil and gas road
@@ -89,6 +101,7 @@ public/            static site (no framework, no build step)
   alerts.js        "your rig moved" for saved sites
   offline.js       map tiles along a route, saved for offline
   drive.js         Lease road view: GPS fixes -> recorded drive (encoded polyline), trip odometer, next turn
+  checkin.js       site check-ins: status rules (3 phones, 10 days), stopped-near-a-site, note cleaning
   fresh.js         freshness score and "probably moved"
   aliases.js       road, rig and operator nicknames (built-in + from the server)
   vendor/          Leaflet 1.9.4, Leaflet.markercluster 1.5.3 (both MIT)
@@ -104,6 +117,7 @@ test/features.test.mjs  search ranking, directions parsing, share links, site st
 test/server.test.mjs    freshness, aliases, the server with no database (fallbacks, previews, limits)
 test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
+test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
 test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
                         south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```

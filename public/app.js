@@ -5,8 +5,9 @@ import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './sea
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
-  directionsWarnings, parseLandmark, decodeMove,
+  directionsWarnings, parseLandmark, decodeMove, readingsToKm, looksLikeDirections,
 } from './sites.js';
+import { STATUSES, CONFIRM, STOP_MS, metresApart, restAt, stoppedFor, likelySite, rigReach, askKey } from './checkin.js';
 import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
 import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
 import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
@@ -272,6 +273,7 @@ async function loadData() {
   route();
   announceMoves();
   if (state.server) {
+    loadCheckins();
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
       showSupporter();
@@ -298,6 +300,7 @@ async function quietSync() {
     const before = state.meta?.generated;
     const data = await fetchRigs({ cache: 'no-store' });
     loadAliases();
+    loadCheckins();
     if (data.generated !== before) {
       applyRigs(data); drawRigs();
       if (state.view.type === 'list' && document.activeElement !== q) render();
@@ -324,6 +327,7 @@ async function refresh(btn) {
     reg?.update().catch(() => {});
     const data = await fetchRigs({ cache: 'no-store' });
     loadAliases();
+    loadCheckins();
     lastSync = Date.now();
     const before = state.meta?.generated;
     applyRigs(data);
@@ -366,6 +370,15 @@ const visibleRigs = () => state.rigs.filter(isVisible);
 
 // ================================================================== search
 const q = $('#q');
+// Directions pasted into the search bar: keep their line breaks (the box flattens them) and start finding the site.
+q.addEventListener('paste', (e) => {
+  const t = e.clipboardData?.getData('text') || '';
+  if (!looksLikeDirections(t) || parseLocation(t)) { state.pasted = null; return; }
+  state.pasted = t;
+  setTimeout(() => findSiteFromDirections(t), 0);
+});
+const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+const searchText = () => (state.pasted && flat(state.pasted) === flat(q.value) ? state.pasted : q.value);
 q.addEventListener('input', () => { $('#clear').hidden = !q.value; if (state.view.type !== 'list') state.view = { type: 'list' }; render(); });
 $('#clear').addEventListener('click', () => { q.value = ''; $('#clear').hidden = true; go({ type: 'list' }); q.focus(); });
 $('#search').addEventListener('submit', (e) => {
@@ -373,6 +386,7 @@ $('#search').addEventListener('submit', (e) => {
   hideKeyboard();
   const loc = parseLocation(q.value);
   if (loc) return goPlace(loc);
+  if (looksLikeDirections(q.value)) return findSiteFromDirections(searchText());
   const hits = searchRigs(q.value);
   if (hits.length === 1) go({ type: 'rig', id: hits[0].id });
   else if (hits.length) {
@@ -447,7 +461,7 @@ function drawSites() {
 function startPick(site, i) {
   state.pick = { id: site.id, i };
   const bar = $('#pickbar');
-  bar.querySelector('span').textContent = `Tap the map where step ${i + 1} happens`;
+  bar.querySelector('span').textContent = i < 0 ? 'Tap the map where the site is (Satellite helps)' : `Tap the map where step ${i + 1} happens`;
   bar.hidden = false;
   setSheet('mini');
 }
@@ -568,6 +582,11 @@ function renderList() {
     html += `<button class="item goto" data-goto><span class="main"><div class="title">${g ? 'Go to ' + esc(g.label) : 'Not on the grid'}</div>
       <div class="sub">${loc.type === 'dls' && !loc.m ? 'Add a meridian (W4, W5, W6)' : g && !g.exact ? 'Estimated — outside Alberta survey data' : 'Show on map'}</div></span><span class="side">↵</span></button>`;
   }
+  if (text && !loc && looksLikeDirections(text)) {
+    const n = parseDirections(searchText()).length;
+    html += `<button class="item goto" data-dirs><span class="main"><div class="title">🧭 Find the site from these directions</div>
+      <div class="sub">${n} step${n === 1 ? '' : 's'} · follows them on the road map and saves the site</div></span><span class="side">↵</span></button>`;
+  }
   if (!text) {
     html += `<div class="toprow">
       <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
@@ -590,6 +609,7 @@ function renderList() {
   html += footer({ card: true, ad: true });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
+  on('[data-dirs]', 'click', () => findSiteFromDirections(searchText()));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
   on('[data-more]', 'click', () => { const y = panel().scrollTop; state.listMax += LIST_STEP; render(); panel().scrollTop = y; });
   on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
@@ -714,7 +734,7 @@ function renderRig(r) {
     <h2>${esc(r.name)}</h2>
     <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
     <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : r.acc === 'pad' ? 'Pad of its last well' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${movedNote}${accNote}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
+    ${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
     ${actionButtons(p, r.loc || '')}
     ${state.server ? (state.view.fix ? correctionForm(`<div class="note">Send this as ${esc(r.name)}’s real spot: <b>${state.view.fix.lat.toFixed(5)}, ${state.view.fix.lon.toFixed(5)}</b></div>
       <label class="field">Anything to add? (optional)<input name="note" maxlength="300" placeholder="e.g. lease is on the north side of the road"></label>`)
@@ -770,6 +790,7 @@ function renderPlace(v) {
       ${other.map((o) => `<small>${esc(o)}</small>`).join('')}</div>
     ${g.exact === false ? '<div class="note">Estimated from the surrounding survey grid (outside Alberta’s published data).</div>' : ''}
     ${loc.type === 'dls' && !loc.lsd ? '<div class="note">Centre of the ' + (loc.qs ? 'quarter' : 'section') + '. Add an LSD for a tighter spot.</div>' : ''}
+    ${checkSlot(p, 300, { label: placeLabel(p.lat, p.lon), what: name })}
     ${actionButtons(p, g.label)}
     ${near.length ? `<h3>Rigs nearby</h3><ul class="list">${near.map(({ r }) => rigItem(r)).join('')}</ul>` : ''}
     ${footer()}
@@ -944,6 +965,7 @@ function renderSite(s, v) {
       <div class="actions">
         ${!a.ok && a.pending?.pins.some(Boolean) ? '<button class="btn small" data-auto-use>Use these pins anyway</button>' : ''}
         <button class="btn small" data-sat>Satellite view</button>
+        ${a.found ? '<button class="btn small" data-move-site>Move the ★</button>' : ''}
         <button class="btn small" data-auto-hide>Hide</button></div></div>` : '';
 
   const pasteBox = `<label class="field">Type or paste directions
@@ -990,6 +1012,7 @@ function renderSite(s, v) {
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
+    ${checkSlot(s, 400, { rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name })}
     ${!shared && drive.rec?.siteId === s.id ? '<div class="note rec">● Recording your drive to this site. Open the Lease road view to stop and save it.</div>' : ''}
     ${s.track ? `<div class="note">${shared ? 'Includes a drive recorded to this site' : 'Recorded drive'}: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''}. It's the blue line on the map.</div>` : ''}
     ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
@@ -1100,6 +1123,7 @@ function renderSite(s, v) {
   on('[data-pick]', 'click', (b) => startPick(s, +b.dataset.pick));
   on('[data-auto]', 'click', (b) => autoPins(s, v, b));
   on('[data-auto-hide]', 'click', () => { v.auto = null; render(); });
+  on('[data-move-site]', 'click', () => startPick(s, -1));
   on('[data-sat]', 'click', () => document.querySelector('[data-base="sat"]')?.click());
   on('[data-auto-use]', 'click', () => {
     applyPins(s, v.auto.pending);
@@ -1542,7 +1566,10 @@ function renderPrivacy() {
       A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
     <p>If you sign up for news: your email address and the date, used only for GoToRig news, never shared or sold.
-      If you send a rig correction: what you sent. GoToRig doesn’t store IP addresses.</p>
+      If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
+      you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
+      when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      GoToRig doesn’t store IP addresses.</p>
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
@@ -1599,6 +1626,12 @@ map.on('click', (e) => {
   if (state.pick?.kind === 'rig') {
     const v = state.view;
     if (v.type === 'rig' && v.id === state.pick.id) v.fix = { lat, lon: lng };
+    endPick();
+    return render();
+  }
+  if (state.pick?.i === -1) {
+    const s = siteById(state.pick.id);
+    if (s) { s.lat = lat; s.lon = lng; s.loc = placeLabel(lat, lng); touch(s); toast('Site moved'); }
     endPick();
     return render();
   }
@@ -1697,6 +1730,7 @@ function gotFix(pos) {
   state.me = { lat, lon };
   state.meFix = { lat, lon, accuracy, t: pos.timestamp || Date.now() };
   drive.err = '';
+  onFixForCheckin(state.meFix);
   if (drive.rec && addFix(drive.rec, state.meFix) === 'added') {
     drive.live?.setLatLngs(drive.rec.segs.filter((x) => x.length));
     if (drive.rec.n >= 20000) toast('This recording is full (about 200 km). Stop and save it.', 5000);
@@ -1714,6 +1748,306 @@ function gotFix(pos) {
     driveReadout();
   } else if (firstFix) { firstFix = false; flyTo(state.me, 11); }
   if (state.view.type === 'list' || state.view.type === 'sites') render();
+}
+
+// ================================================================== the small card under the search bar
+// Used to ask one quick thing ("Is this an active site?", "Where are we starting from?"). Never
+// blocks the map; × closes it.
+const ask = $('#ask');
+function showAsk(html, onClose = null) {
+  ask.innerHTML = `<button class="ask-x" data-ask-close aria-label="Close">×</button>${html}`;
+  ask.hidden = false;
+  ask.onclose = onClose;
+  ask.querySelector('[data-ask-close]').addEventListener('click', () => hideAsk(true));
+}
+function hideAsk(closed = false) {
+  const cb = ask.onclose;
+  ask.hidden = true; ask.innerHTML = ''; ask.onclose = null;
+  if (closed) cb?.();
+}
+const placeLabel = (lat, lon) => { const w = describePoint(lat, lon); return w.dls ? formatDLS(w.dls) : w.nts ? formatNTS(w.nts) : ''; };
+
+// ================================================================== site check-ins
+// With location on, stopped for 2 minutes on or near a likely site (a rig on the list, a saved
+// site, a well drilled but not completed): "Is this an active site?" with one-tap answers, then
+// an optional note. Rules in checkin.js; the server keeps the answers (server/checkins.mjs).
+const CHECK_COLOR = { drilling: '#ff7a1a', completion: '#4aa3ff', unknown: '#9aa3b2' };
+const checkLayer = L.layerGroup().addTo(map);
+const ASKED_KEY = 'gotorig-asked-v1', PHONE_KEY = 'gotorig-phone-v1';
+const checkin = { rest: null, open: null, shownAt: 0 };
+state.checkins = [];
+function phoneId() {
+  let id = localStorage.getItem(PHONE_KEY);
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(id || '')) {
+    const b = crypto.getRandomValues(new Uint8Array(18));
+    id = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    localStorage.setItem(PHONE_KEY, id);
+  }
+  return id;
+}
+async function loadCheckins() {
+  if (!state.server) return;
+  try {
+    const r = await fetch('api/checkins');
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!Array.isArray(j.sites)) return;
+    state.checkins = j.sites;
+    drawCheckins(); fillCheckinSlots();
+  } catch { /* offline: keep what we had */ }
+}
+// A ring around the spot: orange drilling, blue completion, grey unknown; dashed while it waits
+// for 3 phones; faded grey when nobody confirmed it in 10 days.
+function drawCheckins() {
+  checkLayer.clearLayers();
+  if (map.getZoom() < 8) return;
+  const b = map.getBounds().pad(0.2);
+  for (const c of state.checkins) {
+    if (!b.contains([c.lat, c.lon])) continue;
+    const grey = c.state === 'unsure' || c.state === 'old', col = grey ? '#7d8696' : CHECK_COLOR[c.status] || '#9aa3b2';
+    L.circleMarker([c.lat, c.lon], { renderer: poiRenderer, radius: 17, color: col, weight: 3, opacity: grey ? 0.6 : 1,
+      dashArray: c.state === 'potential' ? '5 4' : null, fillColor: col, fillOpacity: c.state === 'confirmed' ? 0.3 : 0.1 })
+      .on('click', (e) => { L.DomEvent.stop(e); go(placeAt(c.lat, c.lon)); })
+      .addTo(checkLayer);
+  }
+}
+map.on('moveend', drawCheckins);
+function checkinNear(p, reach) {
+  let best = null, bd = Math.min(reach, 1500);
+  for (const c of state.checkins) { const m = metresApart(p, c); if (m <= bd) { bd = m; best = c; } }
+  return best;
+}
+/** The check-in block of a rig, site or place view (filled in again when check-ins load). */
+const checkSlot = (p, reach, o = {}) => `<div class="checkin-slot" data-ck-lat="${p.lat}" data-ck-lon="${p.lon}" data-ck-reach="${reach}"
+  data-ck-rig="${esc(o.rigId || '')}" data-ck-label="${esc(o.label || '')}" data-ck-what="${esc(o.what || '')}">${checkinInfo({ lat: p.lat, lon: p.lon }, reach)}</div>`;
+function fillCheckinSlots() {
+  panel().querySelectorAll('.checkin-slot').forEach((el) => { el.innerHTML = checkinInfo({ lat: +el.dataset.ckLat, lon: +el.dataset.ckLon }, +el.dataset.ckReach); });
+}
+function checkinInfo(p, reach) {
+  const c = checkinNear(p, reach);
+  const here = state.server && state.me && metresApart(state.me, p) <= Math.max(reach, 600);
+  const btn = here ? '<button class="btn small" data-ck-ask>Are you here? Say what’s going on</button>' : '';
+  if (!c) return btn ? `<div class="checkin none">${btn}</div>` : '';
+  const name = STATUSES[c.status] || 'Unknown';
+  const head = c.state === 'confirmed' ? `<b>${name}</b> · confirmed by ${CONFIRM} phones · ${ago(c.at)}`
+    : c.state === 'potential' ? `<b>${name}?</b> · ${c.phones} of ${CONFIRM} phones so far · ${ago(c.at)}`
+      : c.state === 'old' ? `<b>${name}</b> · confirmed, but ${ago(c.at)}`
+        : `<b>Unsure</b> · “${name}” reported ${ago(c.at)}, nobody confirmed it`;
+  const last = c.last ? `<div class="sub">Last confirmed: ${STATUSES[c.last.status] || c.last.status}, ${ago(c.last.at)}</div>` : '';
+  const notes = c.notes?.length ? `<ul class="cknotes">${c.notes.map((n) => `<li>“${esc(n.text)}” <span>${ago(n.at)}</span></li>`).join('')}</ul>` : '';
+  return `<div class="checkin ${esc(c.state)}" style="--ck:${c.state === 'unsure' || c.state === 'old' ? '#7d8696' : CHECK_COLOR[c.status] || '#9aa3b2'}">
+    <div class="ckhead">Site check-in: ${head}</div>${last}${notes}${btn}</div>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-ck-ask]');
+  if (!b) return;
+  const d = b.closest('.checkin-slot').dataset, p = { lat: +d.ckLat, lon: +d.ckLon };
+  openCheckin({ ...p, rigId: d.ckRig || null, label: d.ckLabel, what: d.ckWhat, m: state.me ? Math.round(metresApart(state.me, p)) : null });
+});
+
+// "Already asked here": closed = not again for a day; answered = not for 3 days.
+const loadAsked = () => { try { return JSON.parse(localStorage.getItem(ASKED_KEY) || '{}') || {}; } catch { return {}; } };
+function snooze(c, ms) {
+  const m = loadAsked(), now = Date.now();
+  for (const k of Object.keys(m)) if (!(m[k] > now)) delete m[k];
+  m[askKey(c)] = now + ms;
+  localStorage.setItem(ASKED_KEY, JSON.stringify(m));
+}
+const snoozed = (c) => (loadAsked()[askKey(c)] || 0) > Date.now();
+
+function siteCandidates(me) {
+  const out = [], near = (p, km) => Math.abs(p.lat - me.lat) < km / 111 && Math.abs(p.lon - me.lon) < km / 55;
+  for (const r of state.rigs) if (near(r, 3)) out.push({ lat: r.lat, lon: r.lon, reach: rigReach(r.acc), rigId: r.id, label: `${r.name} · ${r.loc || ''}`.slice(0, 80), what: r.name });
+  for (const s of state.sites) if (near(s, 1)) out.push({ lat: s.lat, lon: s.lon, reach: 400, rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name });
+  for (const k of cellsFor(me.lat - 0.01, me.lon - 0.02, me.lat + 0.01, me.lon + 0.02)) {
+    const rows = poiCells.new.get(k);
+    if (rows === undefined && navigator.onLine) fetchCell('new', k);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (near({ lat: row[0], lon: row[1] }, 1)) out.push({ lat: row[0], lon: row[1], reach: 300, label: placeLabel(row[0], row[1]), what: 'Well drilled, not completed yet' });
+    }
+  }
+  return out;
+}
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); });
+function onFixForCheckin(fix) {
+  checkin.rest = restAt(checkin.rest, fix);
+  // Drove off without answering: put the question away.
+  if (checkin.open?.auto && !ask.hidden && metresApart(fix, checkin.open) > 1500) hideAsk();
+  checkStopped();
+}
+function checkStopped() {
+  const f = state.meFix, now = Date.now();
+  if (watchId == null || !f || !state.server || !navigator.onLine || !ask.hidden || document.hidden || now - hiddenAt < 20e3) return;
+  if (f.accuracy > 150 || stoppedFor(checkin.rest, now) < STOP_MS || now - checkin.shownAt < 10 * 60e3) return;
+  const c = likelySite(f, siteCandidates(f));
+  if (c && !snoozed(c)) openCheckin({ ...c, auto: true });
+}
+setInterval(checkStopped, 30e3);
+
+function openCheckin(c) {
+  checkin.open = c; checkin.shownAt = Date.now();
+  const away = c.m == null ? '' : c.m < 1000 ? ` · ${c.m} m away` : ` · ${fmtKm(c.m / 1000)} away`;
+  showAsk(`<div class="ask-q">Is this an active site?</div>
+    <div class="ask-sub">${esc(c.what || c.label || 'Near you')}${away}</div>
+    <div class="ask-btns">${Object.entries(STATUSES).map(([k, t]) => `<button class="btn" data-ck="${k}">${t}</button>`).join('')}</div>`,
+  () => snooze(c, c.auto ? 864e5 : 3600e3));
+  ask.querySelectorAll('[data-ck]').forEach((b) => b.addEventListener('click', () => sendCheckin(c, b.dataset.ck, b)));
+}
+async function sendCheckin(c, status, btn) {
+  if (!state.me) return toast('Waiting for your location…');
+  ask.querySelectorAll('[data-ck]').forEach((b) => { b.disabled = true; });
+  btn.textContent = 'Sending…';
+  try {
+    const r = await fetch('api/checkins', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      site: { lat: c.lat, lon: c.lon, rigId: c.rigId || null, label: c.label || '' }, me: { lat: state.me.lat, lon: state.me.lon }, status, phone: phoneId() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Couldn’t send it (${r.status}). Try again in a bit.`);
+    snooze(c, 3 * 864e5);
+    const s = j.site;
+    if (s) { state.checkins = state.checkins.filter((x) => x.id !== s.id).concat(s); drawCheckins(); fillCheckinSlots(); }
+    const said = s?.state === 'confirmed' && s.status === status ? `That makes ${CONFIRM} phones: confirmed.`
+      : `Saved as “potential” (${s?.phones || 1} of ${CONFIRM} phones needed to confirm).`;
+    showAsk(`<div class="ask-q">Thanks! ${said}</div>
+      <label class="ask-sub" for="ck-note">Any notes or instructions for the next crew? (optional)</label>
+      <textarea id="ck-note" rows="2" maxlength="300" placeholder="e.g. use the north gate, check in at the shack, soft spot at km 12"></textarea>
+      <div class="ask-btns two"><button class="btn primary" data-ck-note>Add note</button><button class="btn" data-ask-done>Done</button></div>
+      <div class="ask-fine">Anyone who opens this site sees notes. Links, emails and phone numbers are taken out.</div>`);
+    ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
+    ask.querySelector('[data-ck-note]').addEventListener('click', (e) => sendNote(j.id, e.currentTarget));
+  } catch (err) {
+    toast(err.message || 'Couldn’t send it. Check your signal.', 4500);
+    ask.querySelectorAll('[data-ck]').forEach((b) => { b.disabled = false; b.textContent = STATUSES[b.dataset.ck]; });
+  }
+}
+async function sendNote(id, btn) {
+  const t = ask.querySelector('#ck-note'), note = t.value.trim();
+  if (!note) return t.focus();
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const r = await fetch('api/checkins/note', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, phone: phoneId(), note }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Couldn’t save the note (${r.status}).`);
+    hideAsk(); toast('Note added. Thanks!');
+    loadCheckins();
+  } catch (err) { toast(err.message, 4500); btn.disabled = false; btn.textContent = 'Add note'; }
+}
+
+// ================================================================== find a site from pasted directions
+// Directions pasted (or typed) into the search bar: read the steps, ask for what's missing (where
+// they start; how far before a turn when only highway km posts are given), drive them on the
+// road map (follow.js, the same as "Place pins for me") and save the end as a new site.
+let dirBusy = false;
+function askDirections(text, steps, ans, gap) {
+  const it = gap >= 0 ? stepIntent(steps[gap + 1].text) : null;
+  const road = gap >= 0 ? (stepIntent(steps[gap].text).onto || 'that road') : '';
+  const needStart = !ans.start && !ans.startAt;
+  showAsk(`<div class="ask-q">Find the site from these directions</div>
+    <div class="ask-sub">Read ${steps.length} step${steps.length === 1 ? '' : 's'}. ${needStart && gap >= 0 ? 'Two quick questions:' : 'One quick question:'}</div>
+    ${needStart ? `<label class="ask-l" for="dir-start">Where are we starting from?</label>
+      <div class="ask-row"><input id="dir-start" maxlength="120" placeholder="Town, or e.g. Hwy 40 traffic circle" value="${esc(ans.startGuess || '')}">
+      <button class="btn small" data-dir-here>📍 Here</button></div>` : ''}
+    ${gap >= 0 ? `<label class="ask-l" for="dir-km">How far on ${esc(road)} before you turn ${esc(it.side || '')} (step ${gap + 2})?</label>
+      <div class="ask-row"><input id="dir-km" type="number" inputmode="decimal" min="0" step="0.1" placeholder="km"><button class="btn small" data-dir-skip>Not sure</button></div>
+      ${/\bkm\s*#?\s*\d/i.test(steps[gap].text) ? '<div class="ask-fine">Highway km posts aren’t on the map, so the app needs the km from where you start.</div>' : ''}` : ''}
+    <div class="ask-btns one"><button class="btn primary" data-dir-go>Find the site</button></div>`);
+  const go2 = (extra = {}) => {
+    const s = ask.querySelector('#dir-start'), k = ask.querySelector('#dir-km');
+    const next = { ...ans, ...extra, km: { ...ans.km, ...extra.km } };
+    if (s && !next.startAt) next.start = s.value.trim();
+    if (k && gap >= 0 && next.km[gap] == null) { const v = parseFloat(k.value); if (Number.isFinite(v) && v > 0) next.km[gap] = v; }
+    if (s && !next.start && !next.startAt) return s.focus();
+    if (k && gap >= 0 && next.km[gap] == null) return k.focus();
+    findSiteFromDirections(text, next);
+  };
+  ask.querySelector('[data-dir-go]').addEventListener('click', () => go2());
+  ask.querySelectorAll('#dir-start, #dir-km').forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go2(); } }));
+  ask.querySelector('[data-dir-skip]')?.addEventListener('click', () => go2({ km: { [gap]: 'skip' } }));
+  ask.querySelector('[data-dir-here]')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    if (!state.me) {
+      if (!startWatch()) return toast('Location not available');
+      b.textContent = 'Finding you…';
+      for (let i = 0; i < 30 && !state.me; i++) await new Promise((r) => setTimeout(r, 500));
+      if (!state.me) { b.textContent = '📍 Here'; return toast('Couldn’t get your location. Type a town instead.', 4000); }
+    }
+    go2({ startAt: [state.me.lat, state.me.lon], start: '' });
+  });
+}
+async function findSiteFromDirections(text, ans = { km: {} }) {
+  if (dirBusy) return;
+  hideKeyboard();
+  let steps = parseDirections(text);
+  if (!steps.length) return toast('Couldn’t read any steps in that.');
+  steps = readingsToKm(steps);
+  for (const [i, km] of Object.entries(ans.km || {})) if (typeof km === 'number' && steps[i]) steps[i].km = km;
+  const typedStart = stepIntent(steps[0].text).start;
+  if (!ans.start && !ans.startAt && typedStart) ans = { ...ans, start: typedStart };
+  // A step with no distance, then a turn: the first turn that way could be the wrong one.
+  const gap = steps.findIndex((s, i) => i < steps.length - 1 && s.km == null && ans.km?.[i] == null && stepIntent(steps[i + 1].text).side);
+  if ((!ans.start && !ans.startAt) || gap >= 0) return askDirections(text, steps, { ...ans, km: ans.km || {}, startGuess: ans.start || '' }, gap);
+
+  dirBusy = true;
+  const t0 = Date.now();
+  const say = (msg) => showAsk(`<div class="ask-q">Finding the site…</div><div class="ask-sub" data-dir-say>${esc(msg)}</div>`, () => { dirBusy = false; });
+  let tick2 = 0;
+  try {
+    const here = state.me ? [state.me.lat, state.me.lon] : [map.getCenter().lat, map.getCenter().lng];
+    let start = ans.startAt;
+    if (!start) {
+      say(`Finding “${ans.start}”…`);
+      start = await findStart(ans.start, here, parseLandmark(ans.start));
+      if (!start) throw new Error(`Couldn’t find “${ans.start}” on the map. Try the nearest town or a highway junction.`);
+    }
+    const { total } = odometer(steps);
+    const unknown = steps.slice(0, -1).filter((s) => s.km == null).length;
+    const reach = total + unknown * 30 + 3;
+    if (reach > 160) throw new Error('That’s too far to search from one start. Start from the last town or highway turn before the site.');
+    say('Loading roads…');
+    tick2 = setInterval(() => { const el = ask.querySelector('[data-dir-say]'); if (el) el.textContent = `Loading roads… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+    const box = routeBox(start, start, 2 * reach);
+    const ab = inAlberta(...start) ? fetchAbRoadsCached(box).catch(() => null) : Promise.resolve(null);
+    const bc = inBC(...start) ? fetchBcRoadsCached(box).catch(() => null) : Promise.resolve(null);
+    const { osm } = await fetchRoads(start, start, 2 * reach);
+    clearInterval(tick2);
+    if (!dirBusy) return;   // closed while loading
+    say('Following the steps…');
+    await new Promise((r) => setTimeout(r, 30));
+    let r = followDirections(buildGraph(osm), steps, start, null);
+    if (!r.ok) {
+      say('Checking the lease-road maps…');
+      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
+      if (abFeats?.length || bcFeats?.length) {
+        let merged = { osm };
+        if (abFeats?.length) merged = mergeRoads(merged.osm, abToWays(abFeats));
+        if (bcFeats?.length) merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' });
+        await new Promise((ok) => setTimeout(ok, 30));
+        r = betterResult(r, followDirections(buildGraph(merged.osm), steps, start, null));
+      }
+    }
+    if (!dirBusy) return;
+    if (!r.end || !r.pins.some(Boolean)) throw new Error(r.notes[0] || 'Couldn’t follow these steps on the road map.');
+    const [lat, lon] = r.end;
+    const s = addSite({ name: 'Site from directions', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
+      route: { start: ans.startAt ? '' : ans.start, steps: steps.map(({ text: t, km }) => ({ text: t, km, lat: null, lon: null })) } });
+    applyPins(s, r);
+    if (ans.startAt && s.route.steps[0] && s.route.steps[0].lat == null) { s.route.steps[0].lat = ans.startAt[0]; s.route.steps[0].lon = ans.startAt[1]; }
+    touch(s);
+    dirBusy = false; hideAsk();
+    q.value = ''; $('#clear').hidden = true; state.pasted = null;
+    const notes = [`The ★ is where the directions end${r.ok ? '' : ', as far as the road map goes'}. Check it on satellite before anyone drives it, and move it if it’s off. You can rename the site above.`,
+      ...r.notes.filter((n) => !/site pin covers it|from the site/.test(n))];
+    if (r.alternatives) notes.push('Another reading of these steps ends somewhere else. Adding the missing distances makes it certain.');
+    go({ type: 'site', id: s.id, auto: { ok: true, found: true, notes, line: r.line, alternatives: 0, placed: r.pins.filter(Boolean).length, pending: null } });
+  } catch (err) {
+    showAsk(`<div class="ask-q">Couldn’t find the site</div><div class="ask-sub">${esc(err.message || 'Check your signal and try again.')}</div>
+      <div class="ask-btns two"><button class="btn" data-dir-again>Change the start</button><button class="btn" data-ask-done>Close</button></div>`);
+    ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
+    ask.querySelector('[data-dir-again]').addEventListener('click', () => askDirections(text, steps, { km: ans.km || {}, startGuess: ans.start || '' }, -1));
+  } finally {
+    clearInterval(tick2);
+    dirBusy = false;
+  }
 }
 
 // ================================================================== boot

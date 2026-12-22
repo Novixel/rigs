@@ -41,7 +41,7 @@
   <link rel="preload" href="api/rigs" as="fetch" crossorigin>
   <link rel="preload" href="data/dls-townships.json" as="fetch" crossorigin>
   <link rel="modulepreload" href="app.js">
-  <link rel="modulepreload" href="geo.js"><link rel="modulepreload" href="search.js"><link rel="modulepreload" href="sites.js">
+  <link rel="modulepreload" href="geo.js"><link rel="modulepreload" href="search.js"><link rel="modulepreload" href="sites.js"><link rel="modulepreload" href="checkin.js">
   <link rel="modulepreload" href="follow.js"><link rel="modulepreload" href="abroads.js"><link rel="modulepreload" href="fresh.js">
   <link rel="modulepreload" href="aliases.js"><link rel="modulepreload" href="alerts.js"><link rel="modulepreload" href="offline.js"><link rel="modulepreload" href="layers.js"><link rel="modulepreload" href="bcroads.js"><link rel="modulepreload" href="drive.js">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
@@ -81,6 +81,7 @@
 
   <div id="pickbar" class="pickbar" role="status" hidden><span></span><button type="button">Cancel</button></div>
   <div id="toast" class="toast" role="status" hidden></div>
+  <div id="ask" class="ask" role="dialog" aria-live="polite" hidden></div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
   <script src="vendor/markercluster/leaflet.markercluster.js"></script>

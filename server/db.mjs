@@ -87,6 +87,27 @@ create table if not exists signups (               -- launch news by email (the 
   email       text primary key,
   created_at  timestamptz not null default now()
 );
+-- site check-ins (server/checkins.mjs, rules in public/checkin.js)
+create table if not exists checkin_sites (
+  id          serial primary key,
+  lat         double precision not null,
+  lon         double precision not null,
+  rig_id      text,
+  label       text not null default '',
+  created_at  timestamptz not null default now()
+);
+create index if not exists checkin_sites_lat on checkin_sites (lat);
+create table if not exists checkins (
+  id          serial primary key,
+  site_id     integer not null references checkin_sites (id) on delete cascade,
+  status      text not null check (status in ('drilling', 'completion', 'unknown')),
+  phone       text not null,                -- hash of the phone's random id: counts different phones, nothing else
+  note        text not null default '',
+  hidden      boolean not null default false, -- a note taken down (OPS_HIDE_NOTES)
+  created_at  timestamptz not null default now()
+);
+create index if not exists checkins_site on checkins (site_id, created_at desc);
+create index if not exists checkins_at on checkins (created_at);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,

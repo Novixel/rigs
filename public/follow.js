@@ -216,7 +216,7 @@ const sigma = (L) => 0.08 * L + 0.12;   // odometer error we accept: ~8% plus 12
  * @param g      graph from buildGraph
  * @param steps  [{ text, km }] as stored on a site (stepIntent reads the turn from text)
  * @param start  [lat, lon] where step 1 begins (a town centre is fine)
- * @param dest   [lat, lon] of the site
+ * @param dest   [lat, lon] of the site, or null to find it: then the site is where the last step's km run out
  * @returns {{ ok: boolean, pins: ({lat:number, lon:number, km:number, road:string}|null)[],
  *   line: [number, number][], endKm: number, endGap: number, failedStep: number|null,
  *   notes: string[], alternatives: number }}
@@ -294,7 +294,7 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
           if (km < lo) return;
           const e = continuation(g, pv, j);
           if (!e) return;
-          if (restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) return;
+          if (dest && restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) return;
           const cost = st.cost + (L != null ? ((km - L) / sigma(L)) ** 2 : 0) + Math.min(0, nameCost(want.onto, g.ways[e.way]));
           keep({ node: j, to: e.to, cost, odo: st.odo + km, parent: st, trail: { run: null, len: tlen }, step: s,
             pin: pinFor(g, j, e.to, want.km), road: wayLabel(g.ways[e.way]), legKm: km });
@@ -320,7 +320,7 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
           cost += Math.abs(a) < 40 ? 0.4 : 0;
           seen++;
           const odo = st.odo + km;
-          if (restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) continue;   // can't reach the site any more
+          if (dest && restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) continue;   // can't reach the site any more
           keep({ node: j, to: e.to, cost, odo, parent: st, trail: { run: null, len: tlen }, step: s,
             pin: pinFor(g, j, e.to, want.km), road: wayLabel(g.ways[e.way]), legKm: km });
         }
@@ -338,6 +338,16 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
   const Ln = intents[last].km;
   const reach = Ln != null ? Ln + 2.5 * sigma(Ln) : 1.5;
   for (const st of states) {
+    if (!dest) {
+      // No site given: it's where the last step's km run out (just past the turn when it gives none).
+      const want = Ln ?? 0.2;
+      const run = drive(g, st.node, st.to, want, () => {});
+      const at = pointAtKm(g, run.trail, want);
+      st.endGap = 0; st.endRun = run.trail; st.endNode = run.trail.at(-1); st.endPoint = at.point;
+      st.endKm = st.odo + at.km;
+      st.final = st.cost + (Ln != null && at.km < Ln - 2 * sigma(Ln) ? ((Ln - at.km) / sigma(Ln)) ** 2 : 0);   // the road ran out early
+      continue;
+    }
     let bestGap = haversine(P(g, st.node), dest), atKm = 0, endNode = st.node;
     const run = drive(g, st.node, st.to, reach, () => {});
     let km = 0;
@@ -354,7 +364,8 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
   const res = result(g, best, dest, intents, { failedStep });
   // Another reading that also reaches the site but turns somewhere else = worth a warning.
   const differs = (a, b) => { for (let x = a, y = b; x && y; x = x.parent, y = y.parent) if (x.node !== y.node) return true; return false; };
-  res.alternatives = states.filter((st) => st !== best && st.final < best.final + 2 && st.endGap < 1 && differs(st, best)).length;
+  res.alternatives = states.filter((st) => st !== best && st.final < best.final + 2 && st.endGap < 1 && differs(st, best)
+    && (dest || haversine(st.endPoint, best.endPoint) > 0.5)).length;   // finding the site: only readings that end somewhere else
   return res;
 }
 
@@ -383,7 +394,8 @@ function result(g, best, dest, intents, { failedStep = null }) {
       if (Math.abs(off) >= Math.max(0.3, intents[k].km * 0.05)) notes.push(`Step ${k + 2}: the map puts this turn at ${round(nx.legKm)} km, not ${round(intents[k].km)} km.`);
     }
   });
-  let endGap = best.endGap ?? haversine(P(g, best.node), dest);
+  let endGap = best.endGap ?? (dest ? haversine(P(g, best.node), dest) : 0);
+  const end = best.endPoint || P(g, best.endNode ?? best.node);
   // The best reading misses the site: keep the pins that can still reach it in the km left, and
   // drop the rest. "Left onto Gold rd for 19km" where the map has only 1.5 km of Gold rd would
   // otherwise wander off on whatever road comes next.
@@ -397,7 +409,7 @@ function result(g, best, dest, intents, { failedStep = null }) {
       failedStep = cut;
       notes.length = 0;
       notes.push(`Pins 1–${cut} fit the map. After step ${cut}, the mapped roads don't reach the site in the km you gave, so that road is probably missing from the map. Check these pins on satellite and set the rest yourself.`);
-      return { ok: false, pins, line, endKm: round(keep?.odo ?? 0), endGap: round(endGap), failedStep, notes, alternatives: 0, partial: true };
+      return { ok: false, pins, line, endKm: round(keep?.odo ?? 0), endGap: round(endGap), failedStep, notes, alternatives: 0, partial: true, end };
     }
   }
   const lastOnly = failedStep === intents.length - 1 && endGap < 1;
@@ -405,10 +417,23 @@ function result(g, best, dest, intents, { failedStep = null }) {
   if (lastOnly) notes.unshift(`The last turn (step ${failedStep + 1}) isn't on the map, probably the lease road. The site pin covers it.`);
   else if (failedStep != null) notes.unshift(`Couldn't find step ${failedStep + 1} on the map${intents[failedStep].side ? ` (a ${intents[failedStep].side} turn)` : ''}. That road may be missing from the map: set the remaining pins yourself.`);
   else if (endGap >= 1.5) notes.unshift(`The best match ends ${round(endGap)} km from the site, so these pins are probably wrong. Check the distances, or set the start point on the map.`);
-  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0 };
+  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0, end };
 }
 
 const round = (x) => Math.round(x * 10) / 10;
+/** The point km along a trail of nodes (or its end, if shorter): { point: [lat, lon], km }. */
+function pointAtKm(g, trail, km) {
+  let done = 0;
+  for (let k = 1; k < trail.length; k++) {
+    const a = P(g, trail[k - 1]), b = P(g, trail[k]), len = haversine(a, b);
+    if (done + len >= km && len > 0) {
+      const f = (km - done) / len;
+      return { point: [Math.round((a[0] + (b[0] - a[0]) * f) * 1e6) / 1e6, Math.round((a[1] + (b[1] - a[1]) * f) * 1e6) / 1e6], km };
+    }
+    done += len;
+  }
+  return { point: P(g, trail.at(-1)), km: done };
+}
 function fail(msg, failedStep = null) {
   return { ok: false, pins: [], line: [], endKm: 0, endGap: Infinity, failedStep, notes: [msg], alternatives: 0 };
 }
