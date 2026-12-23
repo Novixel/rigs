@@ -4,6 +4,8 @@ import pg from 'pg';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 
 let pool = null;
+/** Tests only: use this pool (e.g. an in-memory database) instead of DATABASE_URL. */
+export function useDb(p) { pool = p; }
 export function db() {
   if (pool || !process.env.DATABASE_URL) return pool;
   const url = process.env.DATABASE_URL;
@@ -108,6 +110,29 @@ create table if not exists checkins (
 );
 create index if not exists checkins_site on checkins (site_id, created_at desc);
 create index if not exists checkins_at on checkins (created_at);
+-- rig cards (server/rigcards.mjs, rules in public/rigcard.js): one per rig per site, kept when the rig moves
+create table if not exists rig_cards (
+  id          serial primary key,
+  rig_id      text not null,
+  lat         double precision not null,      -- the site the card is for (where the rig was when it was written)
+  lon         double precision not null,
+  loc         text not null default '',
+  consultant  text not null default '',       -- names only: no numbers, emails or codes (public/rigcard.js)
+  toolpush    text not null default '',
+  directions  text not null default '',
+  notes       text not null default '',
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists rig_cards_rig on rig_cards (rig_id);
+create table if not exists rig_card_edits (         -- what each edit changed, so a bad edit can be put back
+  id          serial primary key,
+  card_id     integer not null references rig_cards (id) on delete cascade,
+  before      jsonb not null,
+  after       jsonb not null,
+  at          timestamptz not null default now()
+);
+alter table rig_reports add column if not exists operator text;
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,
@@ -148,9 +173,11 @@ export async function saveRun(runId, data) {
       [r.id, JSON.stringify(r), toTs(r.date), runId]);
       for (const h of [r, ...(r.history || [])]) {
         if (!h.date) continue;
-        await c.query(`insert into rig_reports (rig_id, date, activity, well, loc, lat, lon, acc, prov)
-          values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
-        [r.id, h.date, h.activity || '', h.well || '', h.loc, h.lat, h.lon, h.acc, r.prov]);
+        // The operator is only known for the current report (history lines don't carry it).
+        await c.query(`insert into rig_reports (rig_id, date, activity, well, loc, lat, lon, acc, prov, operator)
+          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          on conflict (rig_id, date, activity, well) do update set operator = coalesce(rig_reports.operator, excluded.operator)`,
+        [r.id, h.date, h.activity || '', h.well || '', h.loc, h.lat, h.lon, h.acc, r.prov, h === r ? r.operator || null : null]);
       }
     }
     await c.query(`update ingest_runs set finished_at = now(), ok = true, rig_count = $2, generated = $3, window_days = $4, sources = $5 where id = $1`,

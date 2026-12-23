@@ -12,6 +12,8 @@
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET  /api/checkins      site check-ins: sites crews have reported on in the last 60 days (server/checkins.mjs)
 //   POST /api/checkins      "Is this an active site?" answered on site; POST /api/checkins/note adds a note to it
+//   GET  /api/rigcard/<rig id>   the rig's card: its site, consultant/toolpush names, directions, notes,
+//                      check-in notes and every earlier site with dates (server/rigcards.mjs)
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
@@ -29,6 +31,7 @@ import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggesti
 import { splitByCell, cellInRange } from './places.mjs';
 import { cleanCheckin, addCheckin, addNote, cleanNote, phoneOk, phoneHash, checkinSites } from './checkins.mjs';
 import { runIngest } from './ingest.mjs';
+import { rigCard } from './rigcards.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 
@@ -96,6 +99,12 @@ async function rigsPayload() {
   rigsCache = { at: now, body };
   return body;
 }
+let rigsById = { body: null, map: null };
+async function rigById(id) {
+  const body = await rigsPayload();
+  if (rigsById.body !== body) rigsById = { body, map: new Map(JSON.parse(body).rigs.map((r) => [r.id, r])) };
+  return rigsById.map.get(id) || null;
+}
 
 // Fuel and places to stay (map layers): the weekly OpenStreetMap list from the database, or the
 // bundled copy until there is one; split into map squares once per list.
@@ -129,6 +138,13 @@ async function api(req, res, path) {
     if (!dbReady) return json(req, res, 200, { sites: [], live: false });
     if (!checkinCache.body || Date.now() - checkinCache.at > 60_000) checkinCache = { at: Date.now(), body: JSON.stringify({ sites: await checkinSites(), live: true }) };
     return send(req, res, 200, checkinCache.body, TYPES['.json'], { 'Cache-Control': 'no-cache' });
+  }
+  const rc = path.match(/^\/api\/rigcard\/([A-Za-z0-9._-]{1,40})$/);
+  if (rc) {
+    const rig = await rigById(rc[1]);
+    if (!rig) return json(req, res, 404, { error: 'That rig isn’t on the current list.' });
+    if (!dbReady) return json(req, res, 200, { id: rig.id, live: false });
+    return json(req, res, 200, { ...(await rigCard(rig)), live: true });
   }
   if (path === '/api/rigs') return send(req, res, 200, await rigsPayload(), TYPES['.json'], { 'Cache-Control': 'no-cache' });
   if (path === '/api/aliases') {

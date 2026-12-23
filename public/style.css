@@ -365,3 +365,14 @@ body.kb-open.has-bar #map { top: 0; }
 .cknotes { list-style: none; margin: 6px 0 0; padding: 0; }
 .cknotes li { margin: 3px 0; }
 .cknotes span { color: var(--muted); font-size: 12px; }
+
+/* rig cards */
+.rigcard .rclabel { color: var(--muted); font-size: 13px; margin: 10px 0 2px; }
+.rigcard .rctext { margin: 0 0 6px; white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+.rigcard .muted, .rigcard small.muted { color: var(--muted); }
+.rchist { list-style: none; padding: 0; margin: 6px 0; }
+.rchist li { border-top: 1px solid var(--line, #2a2f3a); padding: 8px 2px; }
+.rcwhere { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.rcwhere span { color: var(--muted); font-size: 13px; }
+.rchist details { margin-top: 4px; font-size: 14px; }
+.rchist summary { cursor: pointer; color: var(--accent, #ff7a1a); }

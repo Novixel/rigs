@@ -2,6 +2,7 @@ import {
   loadTownships, parseLocation, locate, describePoint, formatDLS, formatNTS,
 } from './geo.js';
 import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './search.js';
+import { siteHistory, SAME_SITE_M, CARD_FIELDS } from './rigcard.js';
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
@@ -728,7 +729,8 @@ function renderRig(r) {
     ? '<div class="note">Surface location not published yet. This is the well’s bottom-hole LSD, and the lease can be 1–3 km away. Check the satellite view.</div>' : '';
   const where = describePoint(r.lat, r.lon);
   const alt = r.prov === 'AB' || !where.dls ? '' : `<small>DLS ≈ ${esc(formatDLS(where.dls))}</small>`;
-  const earlier = uniqueEvents(r.history || []).filter((h) => !sameEvent(h, r));   // not `history`: that's window.history
+  // not `history`: that's window.history. Earlier sites are on the card; this is the current site's own reports.
+  const earlier = uniqueEvents(r.history || []).filter((h) => !sameEvent(h, r) && typeof h.lat === 'number' && metresApart(h, r) <= SAME_SITE_M);
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ All rigs</button>
     <h2>${esc(r.name)}</h2>
@@ -749,7 +751,8 @@ function renderRig(r) {
       <dt>Reported</dt><dd>${esc(r.date?.replace('T', ' '))}</dd>
       <dt>Contractor</dt><dd>${esc(r.contractorFull)}</dd>
     </dl>
-    ${earlier.length ? `<h3>Earlier activity</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
+    <div class="rigcard" data-rigcard="${esc(r.id)}">${rigCardHtml(r, cardFor(r))}</div>
+    ${earlier.length ? `<h3>Earlier activity here</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
       <span class="dot ${freshness(h.date)}"></span><span class="main"><div class="sub" style="color:var(--text)">${esc(h.loc || '')}</div>
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
     ${footer({ ad: true })}
@@ -766,9 +769,72 @@ function renderRig(r) {
   bindCorrection((form) => sendCorrection(form, { kind: 'rig-location', rigId: r.id, lat: fix.lat, lon: fix.lon, note: form.note.value },
     () => { delete state.view.fix; render(); }), () => { delete state.view.fix; render(); });
   L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
+  loadCard(r);
   const g = r.loc && locate(parseLocation(r.loc) || {});
   if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12, interactive: false }).addTo(focusLayer);
   flyTo(p, 14);
+}
+
+// ================================================================== rig cards (public/rigcard.js, server/rigcards.mjs)
+// An information sheet per rig: the site it's on, who runs it (names only), directions in, crew notes,
+// and every earlier site with dates. Read by anyone; changed only through the editor (cardHooks).
+const cards = new Map();   // rig id -> { at, d }
+const cardHooks = { tools: () => '', bind: () => {} };   // filled in by the editor, when it's open
+/** The card to show now: the server's, or one built from the rig's own reports (no signal, no server). */
+function cardFor(r) {
+  return cards.get(r.id)?.d || localCard(r);
+}
+function localCard(r) {
+  const [cur, ...earlier] = siteHistory([r, ...(r.history || [])]);
+  return { id: r.id, local: true, site: { ...(cur || {}), loc: r.loc, lat: r.lat, lon: r.lon, operator: r.operator, card: null, notes: [] }, earlier: cur && metresApart(cur, r) <= SAME_SITE_M ? earlier : [cur, ...earlier].filter(Boolean) };
+}
+async function loadCard(r, force = false) {
+  const c = cards.get(r.id);
+  if (!state.server || (!force && c && Date.now() - c.at < 60_000)) return;
+  try {
+    const res = await fetch(`api/rigcard/${encodeURIComponent(r.id)}`);
+    if (!res.ok) return;
+    const d = await res.json();
+    cards.set(r.id, { at: Date.now(), d: d.live ? d : { ...localCard(r), done: true } });   // no database: the rig's own reports are all there is
+    showCard(r);
+  } catch { /* no signal: the card from the rig's own reports stays */ }
+}
+function showCard(r) {
+  const el = panel().querySelector(`[data-rigcard="${CSS.escape(r.id)}"]`);
+  if (!el) return;
+  el.innerHTML = rigCardHtml(r, cardFor(r));
+  cardHooks.bind(el, r, cardFor(r));
+}
+const rcDay = (d) => (d ? dayText(d) : '');
+const rcSpan = (a, b) => { const x = rcDay(a), y = rcDay(b); return !y || x === y ? x : `${x} – ${y}`; };
+const rcText = (t) => `<p class="rctext">${esc(t)}</p>`;
+function rigCardHtml(r, d) {
+  const s = d.site || {}, c = s.card || {}, last = s.lastNames;
+  const name = (k) => c[k] ? esc(c[k]) : last?.[k] ? `${esc(last[k])} <small class="muted">at ${esc(last.loc || 'the last site')}, may have changed</small>` : '<span class="muted">Not added yet</span>';
+  const wells = (w = []) => w.length ? `${esc(w.slice(0, 2).join(', '))}${w.length > 2 ? ` <small class="muted">+${w.length - 2} more</small>` : ''}` : '';
+  const notes = (list = []) => list.length ? `<ul class="cknotes">${list.map((n) => `<li>“${esc(n.text)}” <span>${ago(n.at)}</span></li>`).join('')}</ul>` : '';
+  const earlier = (d.earlier || []).map((e) => `<li><div class="rcsite">
+      <div class="rcwhere"><b>${esc(e.loc || `${e.lat.toFixed(4)}, ${e.lon.toFixed(4)}`)}</b><span>${rcSpan(e.from, e.to)}</span></div>
+      ${e.operator ? `<div class="sub">${esc(e.operator)}</div>` : ''}${e.wells?.length ? `<div class="sub">${wells(e.wells)}</div>` : ''}
+      ${e.card ? `<details><summary>Card from this site</summary><dl class="facts">
+        ${e.card.consultant ? `<dt>Consultant</dt><dd>${esc(e.card.consultant)}</dd>` : ''}${e.card.toolpush ? `<dt>Toolpush</dt><dd>${esc(e.card.toolpush)}</dd>` : ''}</dl>
+        ${e.card.directions ? `<div class="rclabel">Directions in</div>${rcText(e.card.directions)}` : ''}${e.card.notes ? `<div class="rclabel">Site notes</div>${rcText(e.card.notes)}` : ''}</details>` : ''}
+      ${notes(e.notes)}${cardHooks.tools(r, d, e)}</div></li>`).join('');
+  return `<h3>Site card</h3>
+    <dl class="facts">
+      <dt>${CARD_FIELDS.consultant.label}</dt><dd>${name('consultant')}</dd>
+      <dt>${CARD_FIELDS.toolpush.label}</dt><dd>${name('toolpush')}</dd>
+      ${s.from ? `<dt>On this site</dt><dd>since ${rcDay(s.from)}</dd>` : ''}
+      ${s.wells?.length > 1 ? `<dt>Wells here</dt><dd>${wells(s.wells)}</dd>` : ''}
+      ${d.firstSeen ? `<dt>On GoToRig</dt><dd>since ${rcDay(d.firstSeen)}</dd>` : ''}
+    </dl>
+    <div class="rclabel">${CARD_FIELDS.directions.label}</div>${c.directions ? rcText(c.directions) : '<p class="rctext muted">None yet.</p>'}
+    ${c.notes ? `<div class="rclabel">${CARD_FIELDS.notes.label}</div>${rcText(c.notes)}` : ''}
+    ${s.notes?.length ? `<div class="rclabel">From crews checking in</div>${notes(s.notes)}` : ''}
+    ${c.updatedAt ? `<div class="sub">Card updated ${ago(c.updatedAt)}</div>` : ''}
+    ${cardHooks.tools(r, d, null)}
+    ${d.earlier?.length ? `<h3>Where it’s been</h3><ul class="list rchist">${earlier}</ul>` : ''}
+    ${d.local && !d.done && state.server ? '<div class="sub">Loading the full card…</div>' : ''}`;
 }
 
 function renderPlace(v) {
@@ -1570,6 +1636,11 @@ function renderPrivacy() {
       you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
       when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
       GoToRig doesn’t store IP addresses.</p>
+    <h3>Rig cards</h3>
+    <p>Each rig’s card shows public regulator data, where the rig has been, crew check-in notes, and what GoToRig has
+      written down for the site: the consultant’s and toolpush’s names, directions in and site notes. Cards never hold
+      phone numbers, email addresses, gate codes or lock combinations; GoToRig takes those out or refuses them.
+      GoToRig doesn’t sell or share any of it. If your name is on a card and you’d like it off, email the address below.</p>
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
