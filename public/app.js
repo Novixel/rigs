@@ -15,6 +15,7 @@ import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
+import { cleanEmail, cleanCode, maskEmail, makePayload, cleanPayload } from './restore.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 import {
   newRecording, addFix, tripKm, makeTrack, trackLines, saveRecording, loadRecording, clearRecording, nextStep, saveOdometer, loadOdometer,
@@ -25,6 +26,8 @@ import {
   facilityQueries, parseFacilities, nearestFacilities, nearness,
   wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
 } from './layers.js';
+import { pickDeal } from './deals.js';
+import { newIdeaRef, tipLink } from './tip.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -113,7 +116,7 @@ document.querySelectorAll('[data-base]').forEach((b) => b.addEventListener('clic
   base = bases[b.dataset.base].addTo(map);
   base.bringToBack?.();
   document.querySelectorAll('[data-base]').forEach((x) => x.classList.toggle('on', x === b));
-  localStorage.setItem('rigs-base', b.dataset.base);
+  if ((localStorage.getItem('rigs-base') || 'map') !== b.dataset.base) { localStorage.setItem('rigs-base', b.dataset.base); markDirty(); }
 }));
 if (localStorage.getItem('rigs-base') === 'sat') document.querySelector('[data-base="sat"]').click();
 $('#layers-open').addEventListener('click', () => (state.view.type === 'layers' ? goBack() : go({ type: 'layers' })));
@@ -129,6 +132,8 @@ const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger tar
 const poiLayer = L.layerGroup().addTo(map);
 const poiCells = { fuel: new Map(), stop: new Map(), stay: new Map(), new: new Map() };   // "lat/lon" -> rows | Promise
 function setLayer(k, on, { tell = false } = {}) {
+  if (k === 'roads' && on && locked('roads')) { toast('Lease roads are part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
+  if (layersOn[k] !== on) markDirty();
   layersOn[k] = on;
   saveLayers(localStorage, layersOn);
   const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
@@ -278,13 +283,19 @@ async function loadData() {
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
       showSupporter();
-      if ((c.ad || c.supporter?.on || state.view.type === 'signup') && (state.view.type === 'list' || state.view.type === 'rig' || state.view.type === 'signup') && document.activeElement !== q) render();
+      if (locked('roads') && layersOn.roads) setLayer('roads', false);
+      recheckPro();
+      // Re-draw only pages that show these settings (never a site being edited: it would lose the typing).
+      const shows = ['list', 'rig', 'signup', 'pro', 'tip'].includes(state.view.type) || (state.view.type === 'site' && c.pro?.features?.length && !state.view.edit && !panel().contains(document.activeElement));
+      if ((c.ad || c.supporter?.on || c.pro || c.deals || c.tip || ['signup', 'pro', 'tip'].includes(state.view.type)) && shows && document.activeElement !== q) render();
+      if (c.restore) { syncBackup(); if (state.view.type === 'sites' && !panel().contains(document.activeElement)) render(); }
     }).catch(() => { state.config = state.config || {}; if (state.view.type === 'signup') render(); });
   }
 }
 // Once per data update: tell the crew when a rig they saved has gone to a new well.
 let announced = '';
 function announceMoves() {
+  if (locked('alerts')) return;
   const moves = rigMoves(state.sites, state.byId);
   const key = moves.map((m) => m.site.id + m.rig.date).join();
   if (!moves.length || key === announced) return;
@@ -436,6 +447,7 @@ function persist() {
   if (!saveSites(state.sites)) toast('Could not save: this browser’s storage is full or blocked', 4000);
   navigator.storage?.persist?.().catch(() => {});   // ask the browser not to evict our data
   drawSites();
+  markDirty();   // email backup, if this phone is linked
 }
 function touch(site) { site.updated = Date.now(); persist(); }
 function addSite(fields) {
@@ -487,6 +499,8 @@ function go(view, { push = true } = {}) {
       : view.type === 'place' ? `/#q=${encodeURIComponent(view.query)}`
         : view.type === 'sites' ? '/#sites'
           : view.type === 'signup' ? '/#signup'
+            : view.type === 'pro' ? '/#pro'
+            : view.type === 'tip' ? '/#tip'
             : view.type === 'privacy' ? '/#privacy'
               : view.type === 'layers' ? '/#layers'
                 : view.type === 'drive' ? `/#drive=${encodeURIComponent(view.id)}`
@@ -518,10 +532,22 @@ function route() {
   if (h.startsWith('rig=') && state.byId.has(h.slice(4))) return go({ type: 'rig', id: h.slice(4) }, { push: false });
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
+  if (h === 'pro') return go({ type: 'pro' }, { push: false });
+  if (h === 'tip') return go({ type: 'tip' }, { push: false });
+  if (raw.startsWith('pro=')) {   // the link in a Pro key email: gotorig.ca/#pro=GTR-…
+    history.replaceState(null, '', '#pro');
+    return go({ type: 'pro', key: h.slice(4) }, { push: false });
+  }
   if (h === 'privacy') return go({ type: 'privacy' }, { push: false });
   if (h === 'layers') return go({ type: 'layers' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (h.startsWith('drive=') && siteById(h.slice(6))) return go({ type: 'drive', id: h.slice(6) }, { push: false });
+  if (raw.startsWith('restore=')) {   // the link in an email-backup email
+    const link = raw.slice(8);
+    history.replaceState(null, '', '#sites');   // used once: don't try it again on reload
+    linkFromEmail(link);
+    return go({ type: 'sites' }, { push: false });
+  }
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
     history.replaceState(null, '', location.pathname + location.search);   // don't import twice on reload
@@ -561,6 +587,8 @@ function render() {
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
+  if (v.type === 'pro') return renderPro(v);
+  if (v.type === 'tip') return renderTip(v);
   if (v.type === 'privacy') return renderPrivacy();
   if (v.type === 'layers') return renderLayers();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
@@ -590,7 +618,7 @@ function renderList() {
   }
   if (!text) {
     html += `<div class="toprow">
-      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
+      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = locked('alerts') ? 0 : rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
       <button class="btn small" data-refresh>${REFRESH_ICON} Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
@@ -604,10 +632,10 @@ function renderList() {
   html += '<ul class="list">' + hits.slice(0, shown).map(rigItem).join('') + '</ul>';
   if (hits.length > shown && shown < 150) html += `<div class="actions"><button class="btn wide" data-more>Show ${Math.min(hits.length, 150) - shown > LIST_STEP ? LIST_STEP + ' more' : 'all ' + Math.min(hits.length, 150)} (${hits.length} rigs)</button></div>`;
   else if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
-  if (supporter()?.on && !signedUp() && localStorage.getItem(BAR_KEY)) {
+  if (supporter()?.on && !signedUp() && !isPro() && localStorage.getItem(BAR_KEY)) {
     html += '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>';
   }
-  html += footer({ card: true, ad: true });
+  html += footer({ card: true, ad: true, near: map.getZoom() >= 8 ? { lat: map.getCenter().lat, lon: map.getCenter().lng } : null });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
   on('[data-dirs]', 'click', () => findSiteFromDirections(searchText()));
@@ -755,7 +783,7 @@ function renderRig(r) {
     ${earlier.length ? `<h3>Earlier activity here</h3><ul class="list hist">${earlier.map((h) => `<li><div class="item">
       <span class="dot ${freshness(h.date)}"></span><span class="main"><div class="sub" style="color:var(--text)">${esc(h.loc || '')}</div>
       <div class="sub">${esc(h.activity)} · ${esc(h.well)}</div></span><span class="side">${ago(h.date)}</span></div></li>`).join('')}</ul>` : ''}
-    ${footer({ ad: true })}
+    ${footer({ ad: true, near: p })}
     ${navBar(gmapsNav(p))}
   </div>`;
   bindActions(`${r.name} — ${r.loc}`, {
@@ -935,7 +963,7 @@ function renderLayers() {
     const [title, what, src] = LAYER_INFO[k];
     return `<li><label class="layer-row"><input type="checkbox" data-layer="${k}" ${layersOn[k] ? 'checked' : ''}>
       <span class="swatch ${k}" aria-hidden="true"></span>
-      <span class="lr-text"><b>${title}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
+      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
   }).join('')}</ul>
     <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
       fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
@@ -956,7 +984,7 @@ function renderSites() {
     const d = state.me ? distKm(state.me, s) : null;
     const n = s.route.steps.length;
     return `<li><button class="item" data-site="${esc(s.id)}"><span class="star" aria-hidden="true">★</span>
-        <span class="main"><div class="title">${esc(s.name)}${rigMove(s, state.byId.get(s.rigId)) ? ' <span class="tag">rig moved</span>' : ''}</div>
+        <span class="main"><div class="title">${esc(s.name)}${!locked('alerts') && rigMove(s, state.byId.get(s.rigId)) ? ' <span class="tag">rig moved</span>' : ''}</div>
         <div class="sub">${esc(s.loc || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`)}${n ? ` · route, ${n} step${n === 1 ? '' : 's'}` : ''}${s.notes ? ' · notes' : ''}</div></span>
         <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, s)}` : ''}</span></button></li>`;
   }).join('')}</ul>`
@@ -966,14 +994,16 @@ function renderSites() {
       <button class="btn" data-import>Restore from a file</button>
     </div>
     <input type="file" accept=".json,application/json" data-file hidden>
-    <p class="hint">Sites, notes and routes are stored in this browser on this phone only. Nothing is uploaded.
+    <p class="hint">Sites, notes and routes are stored in this browser on this phone${backupState()?.token ? ', with a copy in your email backup' : '. Nothing is uploaded'}.
       Clearing browser data removes them, so back up now and then. To send a site to your crew, open it and tap Share.</p>
+    ${backupSection()}
   </div>`;
   on('[data-back]', 'click', () => go({ type: 'list' }));
   on('[data-site]', 'click', (b) => go({ type: 'site', id: b.dataset.site }));
   on('[data-export]', 'click', exportSites);
   on('[data-import]', 'click', () => panel().querySelector('[data-file]').click());
   on('[data-file]', 'change', (input) => importSites(input.files[0]));
+  bindBackup();
   if (list.length) fitPoints(list.map((s) => [s.lat, s.lon]), 12);
 }
 
@@ -1010,7 +1040,7 @@ function renderSite(s, v) {
   const d = state.me ? distKm(state.me, s) : null;
   const ro = shared ? 'readonly' : '';
   const edit = v.edit && !shared;
-  const moved = shared ? null : rigMove(s, state.byId.get(s.rigId));
+  const moved = shared || locked('alerts') ? null : rigMove(s, state.byId.get(s.rigId));
 
   const routeView = steps.length ? `<ol class="route">
       ${s.route.start ? `<li class="ends"><span class="km">${odo(0)}</span><span class="txt">Start: ${esc(s.route.start)}</span></li>` : ''}
@@ -1074,7 +1104,7 @@ function renderSite(s, v) {
     : ''}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
       ${shared ? '' : '<button class="btn" data-drive>🛣 Lease road view</button>'}
-      <button class="btn" data-share-site>Share site</button>
+      ${locked('cards') ? `<button class="btn" data-pro-open>Share site ${PRO_TAG}</button>` : '<button class="btn" data-share-site>Share site</button>'}
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
@@ -1090,7 +1120,7 @@ function renderSite(s, v) {
       ${shared ? '' : `<button class="link" data-edit>${edit ? 'Done' : steps.length ? 'Edit' : 'Add a route'}</button>`}</h3>
     ${review}
     ${edit ? routeEdit : routeView}
-    ${autoBtn || pts ? `<div class="actions">${autoBtn}${pts && !shared ? '<button class="btn" data-offline>⬇ Save route for offline</button>' : ''}</div>` : ''}
+    ${autoBtn || pts ? `<div class="actions">${autoBtn}${pts && !shared ? (locked('offline') ? `<button class="btn" data-pro-open>⬇ Save route for offline ${PRO_TAG}</button>` : '<button class="btn" data-offline>⬇ Save route for offline</button>') : ''}</div>` : ''}
     ${edit && state.server ? (v.teach ? correctionForm(`<h3>Teach GoToRig a nickname</h3>
       <label class="field">What is it?<select name="kind"><option value="road-name">A road</option><option value="rig-alias">A rig or contractor</option><option value="operator-alias">An oil company</option></select></label>
       <label class="field">What crews call it<input name="alias" maxlength="60" required placeholder="e.g. the Pincher"></label>
@@ -1552,7 +1582,7 @@ const donateUrl = () => (/^https:\/\//i.test(supporter()?.donateUrl || '') ? sup
 function showSupporter() {
   const sp = supporter();
   let bar = $('#supporter');
-  const want = !!(sp?.on && !signedUp() && !localStorage.getItem(BAR_KEY));
+  const want = !!(sp?.on && !signedUp() && !isPro() && !localStorage.getItem(BAR_KEY));   // Pro: no bar either
   if (want && !bar) {
     bar = Object.assign(document.createElement('div'), { id: 'supporter', className: 'supporter' });
     bar.setAttribute('role', 'region');
@@ -1620,6 +1650,154 @@ function renderSignup() {
   });
 }
 
+// ---------------------------------------------------------------- GoToRig Pro (off unless the server turns it on)
+// server/money.mjs. Paid once, no subscription: Pro takes the ads off (the ad slot, deal spots and
+// the Railway card) and opens every extra listed in PRO_FEATURES (none by default, so turning Pro on
+// takes nothing away). Rig search, LSD/NTS, Navigate and My sites are always free. No accounts: a
+// Pro key (emailed after paying) is checked once and kept on this phone. Keys never run out.
+const PRO_KEY = 'gotorig-pro';
+const PRO_TAG = '<span class="pro-tag">Pro</span>';
+const PRO_EXTRAS = [
+  ['offline', 'Save routes for offline: the map along your route, for when there’s no signal'],
+  ['alerts', 'Rig-move alerts: know when a saved rig goes to a new well'],
+  ['cards', 'Shared site cards: send a site, its route and notes to the crew'],
+  ['roads', 'Lease roads on the map for the last mile'],
+];
+const proCfg = () => (state.config?.pro?.on ? state.config.pro : null);
+const proSaved = () => { try { return JSON.parse(localStorage.getItem(PRO_KEY) || 'null'); } catch { return null; } };
+/** Paid for Pro on this phone? (Kept even if Pro is later switched off: it was paid for.) */
+const isPro = () => !!proSaved()?.key;
+/** Is this extra behind Pro right now (Pro on, the extra listed, and no key on this phone)? */
+const locked = (feature) => !!(proCfg()?.features?.includes(feature) && !isPro());
+async function checkPro(key) {
+  const r = await fetch('api/pro/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
+  return j;
+}
+// Once a week, when online, ask whether the key still works (it may have been turned off after a refund).
+async function recheckPro() {
+  const p = proSaved();
+  if (!proCfg() || !p?.key || !navigator.onLine || Date.now() - (p.checked || 0) < 7 * 864e5) return;
+  try {
+    const j = await checkPro(p.key);
+    if (j.ok) localStorage.setItem(PRO_KEY, JSON.stringify({ key: p.key, checked: Date.now() }));
+    else if (/turned off|isn’t right/.test(j.error || '')) { localStorage.removeItem(PRO_KEY); toast(`GoToRig Pro is off on this phone: ${j.error}`, 6000); render(); }
+  } catch { /* no signal or server busy: try again next time */ }
+}
+function renderPro(v) {
+  const pro = proCfg();
+  if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
+  if (!pro) return go({ type: 'list' }, { push: false });
+  const has = isPro();
+  const extras = PRO_EXTRAS.filter(([k]) => pro.features.includes(k));
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>GoToRig Pro</h2>
+    <p class="price"><b>$${esc(pro.price)}</b> once <small>(CAD) · no subscription</small></p>
+    <p class="lead">Pay once and GoToRig has no ads${extras.length ? ', with every feature open' : ''}. Free, always: rig search, LSD and NTS lookup, Navigate and My sites. No account, no ad tracking.</p>
+    ${extras.length ? `<h3>Pro also opens</h3><ul class="prolist">${extras.map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+    ${has ? `<div class="note good">✓ GoToRig Pro is on for this phone. Thank you!</div>
+        <p class="hint">Keep your key email: the same key turns Pro on for a new phone.</p>
+        <div class="actions"><button class="btn" data-pro-forget>Remove the key from this phone</button></div>`
+      : `${pro.checkout ? `<a class="btn primary wide" href="${esc(pro.checkout)}" target="_blank" rel="noopener">Get Pro for $${esc(pro.price)}</a>
+        <p class="hint">Payment is on our payment provider’s page. We email you a Pro key to enter below. It never runs out.</p>`
+        : `<div class="note">Pro isn’t for sale yet.${supporter()?.on ? ' Get launch news and you’ll hear when it is.' : ''}</div>
+        ${supporter()?.on && !signedUp() ? '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>' : ''}`}
+      ${pro.keys ? `<form class="signup" data-pro-form novalidate>
+        <label class="field">Have a Pro key?<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="GTR-…" value="${esc(v.key || '')}"></label>
+        <button class="btn wide" type="submit">Use this key</button></form>` : ''}`}
+    ${tipCfg() ? '<p class="tiplink"><a href="/#tip" data-tip-open>Leave a tip</a></p>' : ''}
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', goBack);
+  on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
+  on('[data-pro-forget]', 'click', () => { localStorage.removeItem(PRO_KEY); render(); });
+  const form = panel().querySelector('[data-pro-form]');
+  if (!form) return;
+  const use = async () => {
+    const btn = form.querySelector('[type=submit]'), key = form.key.value.trim();
+    if (!key) return form.key.focus();
+    hideKeyboard();
+    btn.disabled = true; btn.textContent = 'Checking…';
+    try {
+      const j = await checkPro(key);
+      if (!j.ok) throw new Error(j.error);
+      localStorage.setItem(PRO_KEY, JSON.stringify({ key, checked: Date.now() }));
+      toast('GoToRig Pro is on. Thank you!', 4000);
+      v.key = '';
+      showSupporter();
+      render();
+    } catch (err) {
+      toast(navigator.onLine ? err.message : 'No signal. Try again when you have some.', 5000);
+      btn.disabled = false; btn.textContent = 'Use this key';
+    }
+  };
+  form.addEventListener('submit', (e) => { e.preventDefault(); use(); });
+  if (v.key && !has) use();   // opened from the link in the key email
+}
+
+// ---------------------------------------------------------------- tips (only while TIP_URL is set)
+// Kept out of the way on purpose: no bar, no prompt, no reminder. Only a small "Leave a tip" link at
+// the bottom of the Pro page and in the footer's fine print, and gotorig.ca/#tip. Any amount, on the
+// payment page; the box is optional. The idea comes to GoToRig with a reference that also goes on the
+// tip link, so the two can be matched up. Nothing else about the tip comes here.
+const tipCfg = () => (/^https:\/\//i.test(state.config?.tip?.url || '') ? state.config.tip : null);
+function renderTip(v) {
+  const tip = tipCfg();
+  if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
+  if (!tip) return go({ type: 'list' }, { push: false });
+  v.ref = v.ref || newIdeaRef();
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Back</button>
+    <h2>Leave a tip</h2>
+    <p class="lead">Any amount, from $1. It goes to keeping GoToRig running and to building what crews ask for.</p>
+    ${tip.ideas ? `<label class="field">Something you’d like GoToRig to do? (optional)
+      <textarea name="idea" maxlength="500" rows="3" placeholder="e.g. show camp locations">${esc(v.idea || '')}</textarea></label>
+      <p class="hint">Only GoToRig reads it. Please leave out your email and phone number: they’re taken out.</p>` : ''}
+    <a class="btn primary wide" href="${esc(tipLink(tip.url, v.ref))}" target="_blank" rel="noopener" data-tip-go>Tip GoToRig</a>
+    <p class="hint">You pick the amount on our payment provider’s page.</p>
+    ${footer()}
+  </div>`;
+  panel().scrollTop = 0;
+  on('[data-back]', 'click', goBack);
+  const box = panel().querySelector('[name=idea]');
+  box?.addEventListener('input', () => { v.idea = box.value; });
+  on('[data-tip-go]', 'click', () => {
+    const idea = box?.value.trim();
+    if (!idea) return;
+    // Not waited on, so the payment page opens straight away; keepalive lets it finish if the page changes.
+    fetch('api/ideas', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: v.ref, idea }) })
+      .then((r) => { if (r.ok) toast('Thanks! Your idea is in.', 3000); }).catch(() => {});
+    v.idea = ''; v.ref = newIdeaRef();   // a fresh reference for another tip
+    box.value = '';
+  });
+}
+// The tip links (Pro page, footer fine print).
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[data-tip-open]');
+  if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault(); hideKeyboard(); go({ type: 'tip' });
+});
+
+// Footer "GoToRig Pro" link and locked buttons, on every page.
+panel().addEventListener('click', (e) => { if (e.target.closest('[data-pro-open]')) go({ type: 'pro' }); });
+
+// ---------------------------------------------------------------- local deal spots (off unless the server turns them on)
+// One card for a shop near the rig (or the middle of the map), plainly marked Sponsored. The phone
+// picks it from the deal list it already has (public/deals.js): nothing about where anyone is, or
+// what they look at, goes to the server or the shop. No counting, no ad network.
+function dealSlot(near) {
+  const deals = state.config?.deals;
+  if (!near || !Array.isArray(deals) || !deals.length) return '';
+  const d = pickDeal(deals, near);
+  if (!d || !/^(https:|tel:|mailto:)/i.test(d.link || '')) return '';
+  return `<a class="adslot dealspot" href="${esc(d.link)}" target="_blank" rel="sponsored noopener noreferrer">
+    ${d.image ? `<img src="${esc(d.image)}" alt="" width="56" height="56" loading="lazy">` : ''}
+    <span class="ad-text"><span class="ad-label">Sponsored · Deal near ${esc(d.areaName)}</span>
+      <b>${esc(d.title)}</b><small>${d.text ? esc(d.text) + ' · ' : ''}${esc(d.shop)}</small></span></a>`;
+}
+
 // What GoToRig keeps and who else sees a visit. Keep it short, plain and true.
 function renderPrivacy() {
   panel().innerHTML = `<div class="card privacy">
@@ -1627,7 +1805,7 @@ function renderPrivacy() {
     <h2>Privacy</h2>
     <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
     <h3>On your phone</h3>
-    <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy.
+    <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy unless you turn on email backup.
       Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
       A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
@@ -1635,7 +1813,14 @@ function renderPrivacy() {
       If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
       you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
       when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      If you leave a tip with an idea: the idea and a reference number that is also on the tip, so the two can be matched.
+      If you back up with email: a copy of your saved sites, routes, recorded drives and map layer choices, and a scrambled
+      form of your email that can’t be turned back into the address. Your address is only used to send you a code, when you type it.
+      Deleting the backup (in My sites) removes it; a backup nobody uses for 2 years is deleted.
       GoToRig doesn’t store IP addresses.</p>
+    <h3>Paying</h3>
+    <p>GoToRig Pro and tips are paid on the payment provider’s page, not in GoToRig. GoToRig never sees your card.
+      A Pro key is kept on your phone and checked with GoToRig about once a week; nothing about who you are is in it.</p>
     <h3>Rig cards</h3>
     <p>Each rig’s card shows public regulator data, where the rig has been, crew check-in notes, and what GoToRig has
       written down for the site: the consultant’s and toolpush’s names, directions in and site notes. Cards never hold
@@ -1648,7 +1833,7 @@ function renderPrivacy() {
       the BC Energy Regulator), and road data from OpenStreetMap services (and, for routes in BC, the BC Energy Regulator).
       Tapping the map with wells or facilities on asks those governments’ map services what is at that spot.
       All of these servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
-      which keep their usual short-lived server logs.</p>
+      which keep their usual short-lived server logs. Email backup codes are sent through Resend.</p>
     <h3>Contact</h3>
     <p>To have your email or anything you sent removed, or for any privacy question, email
       <a href="mailto:novixel@novixel.ca?subject=GoToRig%20privacy">novixel@novixel.ca</a>.</p>
@@ -1683,12 +1868,14 @@ function adSlot() {
     <span class="ad-text"><span class="ad-label">${esc(a.label || 'Ad')}${a.sponsor ? ' · ' + esc(a.sponsor) : ''}</span>
       <b>${esc(a.title)}</b>${a.text ? `<small>${esc(a.text)}</small>` : ''}</span></a>`;
 }
-function footer({ card = false, ad = false } = {}) {
+function footer({ card = false, ad = false, near = null } = {}) {
   const m = state.meta;
-  return `${ad ? adSlot() : ''}${card ? hostCard() : ''}<div class="foot"><b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  const pro = proCfg() ? `<button class="link prolink" data-pro-open>${isPro() ? '✓ GoToRig Pro' : 'GoToRig Pro'}</button> · ` : '';
+  const free = !isPro();   // Pro (paid once) has no ads: no ad slot, deal spot or Railway card
+  return `${ad && free ? dealSlot(near) || adSlot() : ''}${card && free ? hostCard() : ''}<div class="foot">${pro}<b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.
-    <span class="by">Made by <a href="https://novixel.ca/" rel="author">Novixel Labs</a> in Dawson Creek, BC.</span></div>`;
+    <span class="by">Made by <a href="https://novixel.ca/" rel="author">Novixel Labs</a> in Dawson Creek, BC.${tipCfg() ? ' <a href="/#tip" data-tip-open>Tip</a>.' : ''}</span></div>`;
 }
 
 // ================================================================== map tap → what LSD is this? (or set a route point)
@@ -2119,6 +2306,148 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
     clearInterval(tick2);
     dirBusy = false;
   }
+}
+
+// ================================================================== back up with email (no account)
+// public/restore.js, server/restore.mjs. Everything stays on the phone as before; the email only
+// links a copy on GoToRig's server so a new phone can get it back. Linking: type the email, get a
+// 6-digit code and a link, use either. A linked phone sends its saved sites (routes, notes,
+// recorded drives) and map layers a few seconds after they change. Only shown when the server has
+// email backup switched on.
+const BACKUP_KEY = 'gotorig-backup-v1';   // { token, email (masked), version, at, dirty }
+const backupState = () => { try { return JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); } catch { return null; } };
+const setBackupState = (b) => { try { b ? localStorage.setItem(BACKUP_KEY, JSON.stringify(b)) : localStorage.removeItem(BACKUP_KEY); } catch { /* blocked */ } };
+const backupOn = () => !!state.config?.restore;
+const myPayload = () => makePayload(state.sites, layersOn, localStorage.getItem('rigs-base') === 'sat' ? 'sat' : 'map');
+// Called from persist(), setLayer() and the base-map buttons. Hoisted, and reads storage directly,
+// because those run while the app is still starting up.
+function markDirty() {
+  let b;
+  try { b = JSON.parse(localStorage.getItem('gotorig-backup-v1') || 'null'); } catch { return; }
+  if (!b?.token) return;
+  b.dirty = true;
+  try { localStorage.setItem('gotorig-backup-v1', JSON.stringify(b)); } catch { return; }
+  clearTimeout(markDirty.timer);
+  markDirty.timer = setTimeout(() => syncBackup(), 8000);
+}
+async function restoreApi(step, body) {
+  const r = await fetch(`api/restore/${step}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, ...j };
+}
+/** Bring a backup into this phone: sites merge (the newer edit wins); a restore also takes its map layers. */
+function applyBackup(data, { layers = false } = {}) {
+  const d = cleanPayload(data);
+  if (!d) return 0;
+  const { list, added, updated } = mergeSites(state.sites, d.sites);
+  if (added || updated) { state.sites = list; saveSites(state.sites); drawSites(); }
+  if (layers) {
+    for (const k of LAYERS) if (typeof d.layers[k] === 'boolean' && d.layers[k] !== layersOn[k]) setLayer(k, d.layers[k]);
+    if ((localStorage.getItem('rigs-base') || 'map') !== d.base) document.querySelector(`[data-base="${d.base}"]`)?.click();
+  }
+  return added + updated;
+}
+let syncing = null;
+/** Send this phone's data if it changed. Another phone saved in between → merge its copy, then send. */
+async function syncBackup({ force = false } = {}) {
+  const b = backupState();
+  if (!b?.token || !backupOn() || !navigator.onLine || (!b.dirty && !force)) return;
+  if (syncing) return syncing;
+  syncing = (async () => {
+    for (let i = 0; i < 3; i++) {
+      const r = await restoreApi('push', { token: b.token, base: b.version, data: myPayload() });
+      if (r.status === 200) { setBackupState({ ...b, version: r.version, at: Date.now(), dirty: false }); return true; }
+      if (r.status === 409) { applyBackup(r.data); b.version = r.version; continue; }
+      if (r.status === 401) { setBackupState(null); toast('Email backup is off on this phone. Link it again in My sites.', 6000); return false; }
+      throw new Error(r.error || `server said ${r.status}`);
+    }
+    return false;
+  })().catch(() => false).finally(() => { syncing = null; if (state.view.type === 'sites') render(); });
+  return syncing;
+}
+window.addEventListener('online', () => syncBackup());
+
+/** A code or link worked: this phone is linked. Bring in any saved copy, then send the merged one. */
+async function linked(r, email) {
+  const had = r.data?.sites?.length ? applyBackup(r.data, { layers: true }) : 0;
+  setBackupState({ token: r.token, email: email ? maskEmail(email) : '', version: r.version, at: 0, dirty: true });
+  state.backupAsk = null;
+  await syncBackup({ force: true });
+  toast(had ? `Restored ${had} saved site${had === 1 ? '' : 's'} from your backup. This phone is backed up now.` : 'This phone is backed up with your email now.', 6000);
+  go({ type: 'sites' });
+}
+async function linkFromEmail(link) {
+  for (let i = 0; i < 60 && state.server && state.config === undefined; i++) await new Promise((r) => setTimeout(r, 250));   // settings still loading
+  if (!backupOn()) { toast('Email backup isn’t available right now. Try the link again later.', 5000); return go({ type: 'sites' }, { push: false }); }
+  toast('Checking your link…', 2000);
+  const r = await restoreApi('verify', { link }).catch(() => ({ status: 0, error: 'No signal. Try the link again when you have some.' }));
+  if (r.status === 200) return linked(r, '');
+  toast(r.error || 'That link didn’t work. Ask for a new code.', 6000);
+  go({ type: 'sites' }, { push: false });
+}
+
+/** The "Back up with email" part of My sites. */
+function backupSection() {
+  if (!backupOn()) return '';
+  const b = backupState(), ask = state.backupAsk;
+  if (b?.token) {
+    const when = b.at ? ago(new Date(b.at).toISOString()) : '';
+    return `<div class="backup"><h3>Backed up with email</h3>
+      <p class="hint">✓ Linked to ${esc(b.email || 'your email')}${b.dirty ? ' · waiting to save' : when ? ` · saved ${esc(when)}` : ''}.
+        On a new phone, open My sites and type the same email to get everything back.</p>
+      <div class="actions"><button class="btn" data-bk-now>Back up now</button><button class="btn" data-bk-stop>Stop and delete the backup</button></div></div>`;
+  }
+  if (ask?.sent) {
+    return `<div class="backup"><h3>Back up with email</h3>
+      <form data-bk-code novalidate><label class="field">We sent a 6-digit code to ${esc(ask.email)}. Type it here, or tap the link in the email on this phone.
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" required></label>
+        <div class="actions"><button class="btn primary" type="submit">Link this phone</button><button class="btn" type="button" data-bk-back>Use a different email</button></div></form>
+      <p class="hint">Not there? Check junk mail. Codes work for 30 minutes.</p></div>`;
+  }
+  return `<div class="backup"><h3>Back up with email</h3>
+    <p class="hint">Keep your sites, routes and map layers if you lose or change phones. No account or password: we email you a code.
+      Everything stays on this phone too.</p>
+    <form data-bk-email novalidate><label class="field">Your email<input name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.ca" value="${esc(ask?.email || '')}" required></label>
+      <input name="website" tabindex="-1" autocomplete="off" class="hp" aria-hidden="true">
+      <button class="btn wide" type="submit">Send me a code</button></form>
+    <p class="hint">Got a new phone? Do the same here to get your sites back.</p></div>`;
+}
+function bindBackup() {
+  const fe = panel().querySelector('[data-bk-email]');
+  fe?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (fe.website.value) return;
+    const email = cleanEmail(fe.email.value);
+    if (!email) { toast('That email address doesn’t look right.', 3000); return fe.email.focus(); }
+    hideKeyboard();
+    const btn = fe.querySelector('[type=submit]');
+    btn.disabled = true; btn.textContent = 'Sending…';
+    const r = await restoreApi('start', { email }).catch(() => ({ status: 0, error: 'No signal. Try again when you have some.' }));
+    if (r.status === 200) { state.backupAsk = { email, sent: true }; render(); }
+    else { toast(r.error || 'The email couldn’t be sent.', 5000); btn.disabled = false; btn.textContent = 'Send me a code'; }
+  });
+  const fc = panel().querySelector('[data-bk-code]');
+  fc?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = cleanCode(fc.code.value);
+    if (!code) { toast('Type the 6-digit code from the email.', 3000); return fc.code.focus(); }
+    hideKeyboard();
+    const btn = fc.querySelector('[type=submit]');
+    btn.disabled = true; btn.textContent = 'Checking…';
+    const r = await restoreApi('verify', { email: state.backupAsk.email, code }).catch(() => ({ status: 0, error: 'No signal. Try again when you have some.' }));
+    if (r.status === 200) return linked(r, state.backupAsk.email);
+    toast(r.error || 'That didn’t work.', 5000);
+    btn.disabled = false; btn.textContent = 'Link this phone';
+  });
+  on('[data-bk-back]', 'click', () => { state.backupAsk = { email: state.backupAsk?.email || '' }; render(); });
+  on('[data-bk-now]', 'click', async () => { toast('Backing up…', 1500); toast(await syncBackup({ force: true }) ? 'Backed up' : 'Couldn’t back up right now. It will try again.', 3000); });
+  on('[data-bk-stop]', 'click', async () => {
+    if (!confirm('Delete the backup from GoToRig and stop backing up? Your sites stay on this phone. Other phones linked to this email stop backing up too.')) return;
+    const b = backupState();
+    const r = await restoreApi('delete', { token: b?.token }).catch(() => ({ status: 0 }));
+    if (r.status === 200 || r.status === 401) { setBackupState(null); toast('Backup deleted. Your sites are still on this phone.', 4000); render(); }
+    else toast(r.error || 'No signal. Try again when you have some.', 4000);
+  });
 }
 
 // ================================================================== boot

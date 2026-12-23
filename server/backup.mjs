@@ -12,7 +12,7 @@ import { db, closeDb, migrate } from './db.mjs';
 
 // table -> its unique key (for "skip rows that are already there")
 export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'],
-  checkin_sites: ['id'], checkins: ['id'],   // sites before their check-ins
+  checkin_sites: ['id'], checkins: ['id'], ideas: ['id'], restore_backups: ['id'], restore_phones: ['token_hash'],   // sites before their check-ins
   rig_cards: ['id'], rig_card_edits: ['id'] };   // cards before their edits
 
 /** The backup as an object: { app, version, at, tables: { name: rows } }. */
@@ -41,12 +41,12 @@ async function main([cmd = 'save', file] = []) {
     let n = 0;
     for (const row of j.tables[t] || []) {
       const cols = Object.keys(row).filter((c) => !(t === 'aliases' && c === 'id'));   // a new id; the built-ins are already there
-      const vals = cols.map((c) => (t === 'kv' && c === 'value' ? JSON.stringify(row[c]) : row[c]));
+      const vals = cols.map((c) => ((t === 'kv' && c === 'value') || (t === 'restore_backups' && c === 'data') ? JSON.stringify(row[c]) : row[c]));
       const r = await p.query(`insert into ${t} (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')})
         on conflict (${keys.join(', ')}) do nothing`, vals);
       n += r.rowCount;
     }
-    if (['suggestions', 'checkin_sites', 'checkins', 'rig_cards', 'rig_card_edits'].includes(t)) await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
+    if (['suggestions', 'checkin_sites', 'checkins', 'ideas', 'restore_backups', 'rig_cards', 'rig_card_edits'].includes(t)) await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
     console.log(`${t}: ${n} restored`);
   }
 }
