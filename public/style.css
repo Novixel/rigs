@@ -355,6 +355,7 @@ body.kb-open.has-bar #map { top: 0; }
   font-size: 24px; line-height: 1; cursor: pointer; border-radius: 10px; }
 .ask-q { font-weight: 700; font-size: 16px; padding-right: 36px; }
 .ask-sub { display: block; color: var(--muted); font-size: 13px; margin: 4px 0 8px; }
+.ask-flip { margin: 4px 0 10px 20px; padding: 0; font-size: 14px; line-height: 1.4; }
 .ask-l { display: block; font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
 .ask-row { display: flex; gap: 8px; }
 .ask-row input { flex: 1; min-width: 0; }

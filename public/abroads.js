@@ -12,11 +12,20 @@ export const inAlberta = (lat, lon) => lat >= 49 && lat <= 60 && lon >= -120 && 
 // ramps are left out: OSM has the ramps, and the other two aren't roads you'd be sent down.
 const CLASS = { 6: 'trunk', 9: 'primary', 8: 'secondary', 7: 'tertiary', 5: 'unclassified', 4: 'track', 14: 'track', 12: 'track', 10: 'service' };
 
+// 'main': highways, the numbered grid roads and the lease roads that have a name ("Canfor Haul
+// Road", "Gold Ck Rd": the ones directions mention), about 40% of the roads around a town, small
+// enough to load for a whole search area. 'all' adds the unnamed lease roads and tracks, so it is
+// loaded only around where a route needs them.
+const WHERE = {
+  all: 'FEATURE_TYPE IN (4,5,6,7,8,9,10,12,14)',
+  main: "FEATURE_TYPE IN (5,6,7,8,9) OR (FEATURE_TYPE IN (4,10,12,14) AND NAME <> '')",
+};
+
 /** The query URL for one page of roads in a box [s, w, n, e]. */
-export function abQueryUrl(box, offset = 0, pageSize = 2000) {
+export function abQueryUrl(box, offset = 0, pageSize = 2000, kind = 'all') {
   const [s, w, n, e] = box;
   const p = new URLSearchParams({
-    where: 'FEATURE_TYPE IN (4,5,6,7,8,9,10,12,14)', geometry: [w, s, e, n].map((v) => v.toFixed(5)).join(','),
+    where: WHERE[kind] || WHERE.all, geometry: [w, s, e, n].map((v) => v.toFixed(5)).join(','),
     geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects',
     outFields: 'NAME,HWY_NUMBER,FEATURE_TYPE', outSR: '4326', geometryPrecision: '6', returnGeometry: 'true',
     orderByFields: 'OBJECTID', resultOffset: String(offset), resultRecordCount: String(pageSize), f: 'geojson',
@@ -25,10 +34,10 @@ export function abQueryUrl(box, offset = 0, pageSize = 2000) {
 }
 
 /** All roads in a box (paged; stops at maxPages so a huge box can't run away). Resolves to GeoJSON features. */
-export async function fetchAbRoads(box, { signal, maxPages = 10, fetchFn = fetch } = {}) {
+export async function fetchAbRoads(box, { signal, maxPages = 10, fetchFn = fetch, kind = 'all' } = {}) {
   const out = [];
   for (let page = 0; page < maxPages; page++) {
-    const r = await fetchFn(abQueryUrl(box, page * 2000), { signal });
+    const r = await fetchFn(abQueryUrl(box, page * 2000, 2000, kind), { signal });
     if (!r.ok) throw new Error(`Alberta road map said ${r.status}`);
     const j = await r.json();
     if (!Array.isArray(j.features)) throw new Error('Alberta road map is busy');
@@ -91,13 +100,18 @@ export function mergeRoads(osm, abWays, { near = 0.035, join = 0.04, prefix = 'a
   const grid = new Map();
   const put = (p, w) => { const k = cellKey(p.lat, p.lon); if (!grid.has(k)) grid.set(k, []); grid.get(k).push({ lat: p.lat, lon: p.lon, w }); };
   ways.forEach((w) => densify(w.geometry).forEach((p) => put(p, w)));
+  // Flat-earth distance: at these spans (under 200 m) it is within a millimetre of the great circle, and much quicker.
+  const KM_LAT = 111.195;
   const nearest = (p, maxKm, skip) => {
     const ci = Math.floor(p.lat / CELL), cj = Math.floor(p.lon / CELL);
-    let best = null, bd = maxKm;
+    const kLon = KM_LAT * Math.cos(p.lat * Math.PI / 180);
+    let best = null, bd = maxKm * maxKm;
     for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
-      for (const q of grid.get(`${ci + di},${cj + dj}`) || []) {
+      const cell = grid.get(`${ci + di},${cj + dj}`);
+      if (!cell) continue;
+      for (const q of cell) {
         if (q.w === skip) continue;
-        const d = haversine([p.lat, p.lon], [q.lat, q.lon]);
+        const y = (q.lat - p.lat) * KM_LAT, x = (q.lon - p.lon) * kLon, d = x * x + y * y;
         if (d < bd) { bd = d; best = q; }
       }
     }
@@ -166,7 +180,7 @@ export function mergeRoads(osm, abWays, { near = 0.035, join = 0.04, prefix = 'a
 
 /** fetchAbRoads, kept in the phone's road cache (same as OSM roads) so a route can be redone offline. */
 export async function fetchAbRoadsCached(box, opts = {}) {
-  const key = new URL(`./__roads/ab1/${box.map((v) => v.toFixed(3)).join(',')}`, globalThis.location?.href || 'http://localhost/').href;
+  const key = new URL(`./__roads/ab1/${opts.kind === 'main' ? 'main2/' : ''}${box.map((v) => v.toFixed(3)).join(',')}`, globalThis.location?.href || 'http://localhost/').href;
   const cache = await globalThis.caches?.open('rigs-roads').catch(() => null);
   const hit = await cache?.match(key);
   if (hit) return hit.json();
@@ -182,5 +196,7 @@ export function betterResult(a, b) {
   if (a.ok !== b.ok) return a.ok ? a : b;
   const pa = a.pins.filter(Boolean).length, pb = b.pins.filter(Boolean).length;
   if (pa !== pb) return pa > pb ? a : b;
+  // Both stop at the same step: the one that drove more of it (a road that ran out less).
+  if ((a.short || 0) !== (b.short || 0)) return (b.short || 0) < (a.short || 0) ? b : a;
   return (b.endGap ?? Infinity) < (a.endGap ?? Infinity) - 0.2 ? b : a;
 }

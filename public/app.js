@@ -5,12 +5,13 @@ import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './sea
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
-  directionsWarnings, parseLandmark, decodeMove, readingsToKm, looksLikeDirections,
+  directionsWarnings, parseLandmark, decodeMove, readingsToKm, looksLikeDirections, reversedSheet, flipDirections,
 } from './sites.js';
 import { STATUSES, CONFIRM, STOP_MS, metresApart, restAt, stoppedFor, likelySite, rigReach, askKey } from './checkin.js';
-import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
-import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
-import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
+import { fetchRoadsIn, findStart, routeBox, ROADS_BUSY } from './follow.js';
+import { inAlberta, fetchAbRoadsCached, AB_ROADS } from './abroads.js';
+import { inBC, fetchBcRoadsCached } from './bcroads.js';
+import { followOnRoads, sourcesNote, searchReach } from './dirsearch.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
@@ -484,7 +485,7 @@ function startRigPick(r) {
   bar.hidden = false;
   setSheet('mini');
 }
-function endPick() { state.pick = null; $('#pickbar').hidden = true; setSheet(''); }
+function endPick() { if (state.pick?.kind === 'dirsite') clearPartial(); state.pick = null; $('#pickbar').hidden = true; setSheet(''); }
 $('#pickbar button').addEventListener('click', () => { endPick(); render(); });
 
 // ================================================================== views
@@ -1333,6 +1334,15 @@ function driveReadout() {
 
 // ---- 🧭 Place pins for me: follow the typed steps on OpenStreetMap roads (follow.js)
 let autoBusy = false, tick = null;
+const paint = () => new Promise((ok) => setTimeout(ok, 30));   // let a label paint before a long search
+/** Where followOnRoads gets its roads on the phone: each one cached on the phone (Cache Storage). */
+function roadSources(start, dest, onBusy) {
+  return {
+    osm: (box) => fetchRoadsIn(box, start, dest || start, { onBusy }).then((x) => x.osm),
+    ab: (box, kind) => fetchAbRoadsCached(box, { kind }),
+    bc: (box) => fetchBcRoadsCached(box),
+  };
+}
 function applyPins(s, { pins, endKm }) {
   s.route.steps.forEach((st, i) => {
     const p = pins[i];
@@ -1357,7 +1367,7 @@ async function autoPins(s, v, btn) {
     else if (startText) {
       say('Finding the start…');
       // "hwy 40 traffic circle", "Hwy 97 & Hwy 2": found on the road map near the site; a town: the place search.
-      try { start = await findStart(startText, [s.lat, s.lon], parseLandmark(startText)); } catch (err) { why = err.message; }
+      try { start = typedPoint(startText) || await findStart(startText, [s.lat, s.lon], parseLandmark(startText)); } catch (err) { why = err.message; }
     }
     if (!start && steps[0].lat != null) start = [steps[0].lat, steps[0].lon];
     if (!start) {
@@ -1381,37 +1391,21 @@ async function autoPins(s, v, btn) {
       if (sec === 15) toast('The free road map server is busy. Still trying (it can take a minute)…', 5000);
     }, 1000);
     const total = odometer(typed).total;
-    // Alberta's own road map has many lease roads OpenStreetMap lacks: load it alongside, use it if OSM alone falls short.
-    const ab = inAlberta(s.lat, s.lon) || inAlberta(...start)
-      ? fetchAbRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
-    // BC's oil and gas roads (BC Energy Regulator), the same way.
-    const bc = inBC(s.lat, s.lon) || inBC(...start)
-      ? fetchBcRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
-    const { osm } = await fetchRoads(start, [s.lat, s.lon], total);
+    const dest = [s.lat, s.lon];
+    // OpenStreetMap, with Alberta's and BC's own road maps alongside (dirsearch.js).
+    const r = await followOnRoads({ start, dest, steps: typed, box: routeBox(start, dest, total),
+      ...roadSources(start, dest, (n) => toast(`${ROADS_BUSY}. Trying again (${n + 1} of 3)…`, 5000)),
+      say: (t) => { clearInterval(tick); say(t); }, pause: paint });
     clearInterval(tick);
-    say('Following your steps…');
-    await new Promise((r) => setTimeout(r, 30));   // let the label paint before the search runs
-    let r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
-    if (!r.ok) {
-      say('Checking the lease-road maps…');
-      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
-      if (abFeats?.length || bcFeats?.length) {
-        await new Promise((ok) => setTimeout(ok, 30));
-        let merged = { osm };
-        const from = [];
-        if (abFeats?.length) { merged = mergeRoads(merged.osm, abToWays(abFeats)); from.push('Alberta’s access-road map'); }
-        if (bcFeats?.length) { merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' }); from.push('the BC Energy Regulator’s road permits'); }
-        const r2 = followDirections(buildGraph(merged.osm), typed, start, [s.lat, s.lon]);
-        if (r2.ok) r2.notes = [`Some roads came from ${from.join(' and ')} (not on OpenStreetMap).`, ...r2.notes];
-        r = betterResult(r, r2);
-      }
-    }
+    const from = sourcesNote(r.sources);
+    if (r.ok && from) r.notes = [from, ...r.notes];
     v.auto = { ok: r.ok, notes: r.notes, line: r.line, alternatives: r.alternatives, placed: r.pins.filter(Boolean).length, pending: r.ok ? null : r };
     if (r.ok) { applyPins(s, r); touch(s); }
     v.fitted = false;
     render();
   } catch (err) {
-    toast(`Couldn't load the road map (${err.message}). Check your signal and try again.`, 5000);
+    toast(err.busy ? `${err.message}, even after trying again. Your steps are kept: tap 🧭 again in a minute.`
+      : `Couldn't load the road map (${err.message}). Check your signal and try again.`, 6000);
   } finally {
     clearInterval(tick);
     autoBusy = false;
@@ -1472,10 +1466,10 @@ function fitSite(s, v = {}) {
   fitPoints([...pts, [s.lat, s.lon]], 15);
 }
 /** Fit the map to points, keeping them clear of the search bar and the sheet / side panel. */
-function fitPoints(latlngs, maxZoom) {
+function fitPoints(latlngs, maxZoom, { top = null, bottom = null } = {}) {
   const narrow = innerWidth < 820;
   map.fitBounds(L.latLngBounds(latlngs), {
-    paddingTopLeft: narrow ? [30, 80] : [430, 40], paddingBottomRight: narrow ? [30, sheet.offsetHeight + 20] : [40, 40], maxZoom,
+    paddingTopLeft: narrow ? [30, top ?? 80] : [430, top ?? 40], paddingBottomRight: narrow ? [30, bottom ?? sheet.offsetHeight + 20] : [40, 40], maxZoom,
   });
 }
 
@@ -1759,7 +1753,9 @@ function renderPrivacy() {
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
     <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta (and, with the lease roads, wells or facilities layers on,
-      the BC Energy Regulator), and road data from OpenStreetMap services (and, for routes in BC, the BC Energy Regulator).
+      the BC Energy Regulator), and road data from OpenStreetMap services (and the Government of Alberta and the BC Energy Regulator).
+      When you place pins or find a site from directions, the app asks GoToRig’s server for the roads in that area. The server gets
+      them from OpenStreetMap and keeps them for 14 days, so the next search nearby is quick. It keeps the roads, not who asked or your route.
       Tapping the map with wells or facilities on asks those governments’ map services what is at that spot.
       All of these servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
       which keep their usual short-lived server logs. Email backup codes are sent through Resend.</p>
@@ -1810,6 +1806,12 @@ function footer({ card = false, ad = false, near = null } = {}) {
 // ================================================================== map tap → what LSD is this? (or set a route point)
 map.on('click', (e) => {
   const { lat, lng } = e.latlng;
+  if (state.pick?.kind === 'dirsite') {
+    const p = state.pick;
+    endPick();
+    saveFoundSite(p.text, p.steps, p.ans, p.r, [lat, lng], false);
+    return;
+  }
   if (state.pick?.kind === 'rig') {
     const v = state.view;
     if (v.type === 'rig' && v.id === state.pick.id) v.fix = { lat, lon: lng };
@@ -2161,11 +2163,22 @@ function askDirections(text, steps, ans, gap) {
     go2({ startAt: [state.me.lat, state.me.lon], start: '' });
   });
 }
+/** A start typed as coordinates, an LSD or an NTS location: read here, no place search needed. */
+function typedPoint(text) {
+  const loc = parseLocation(text);
+  if (!loc || (loc.type === 'dls' && !state.gridReady)) return null;
+  const g = locate(loc);
+  return g ? [g.lat, g.lon] : null;
+}
 async function findSiteFromDirections(text, ans = { km: {} }) {
   if (dirBusy) return;
   hideKeyboard();
+  clearPartial();
   let steps = parseDirections(text);
   if (!steps.length) return toast('Couldn’t read any steps in that.');
+  // Written from the lease out to town? Searching it as written would start in the wrong place.
+  const rev = !ans.flipAsked && reversedSheet(steps);
+  if (rev) return askFlip(text, steps, rev, ans);
   steps = readingsToKm(steps);
   for (const [i, km] of Object.entries(ans.km || {})) if (typeof km === 'number' && steps[i]) steps[i].km = km;
   const typedStart = stepIntent(steps[0].text).start;
@@ -2177,64 +2190,100 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
   dirBusy = true;
   const t0 = Date.now();
   const say = (msg) => showAsk(`<div class="ask-q">Finding the site…</div><div class="ask-sub" data-dir-say>${esc(msg)}</div>`, () => { dirBusy = false; });
-  let tick2 = 0;
+  let tick2 = 0, busyNote = '';
   try {
     const here = state.me ? [state.me.lat, state.me.lon] : [map.getCenter().lat, map.getCenter().lng];
     let start = ans.startAt;
     if (!start) {
       say(`Finding “${ans.start}”…`);
-      start = await findStart(ans.start, here, parseLandmark(ans.start));
+      start = typedPoint(ans.start) || await findStart(ans.start, here, parseLandmark(ans.start));
       if (!start) throw new Error(`Couldn’t find “${ans.start}” on the map. Try the nearest town or a highway junction.`);
     }
-    const { total } = odometer(steps);
-    const unknown = steps.slice(0, -1).filter((s) => s.km == null).length;
-    const reach = total + unknown * 30 + 3;
-    if (reach > 160) throw new Error('That’s too far to search from one start. Start from the last town or highway turn before the site.');
+    const reach = searchReach(steps);
+    if (reach > 200) throw new Error('That’s too far to search from one start. Start from the last town or highway turn before the site.');
     say('Loading roads…');
-    tick2 = setInterval(() => { const el = ask.querySelector('[data-dir-say]'); if (el) el.textContent = `Loading roads… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
-    const box = routeBox(start, start, 2 * reach);
-    const ab = inAlberta(...start) ? fetchAbRoadsCached(box).catch(() => null) : Promise.resolve(null);
-    const bc = inBC(...start) ? fetchBcRoadsCached(box).catch(() => null) : Promise.resolve(null);
-    const { osm } = await fetchRoads(start, start, 2 * reach);
+    tick2 = setInterval(() => { const el = ask.querySelector('[data-dir-say]'); if (el) el.textContent = `${busyNote || 'Loading roads…'} ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+    const r = await followOnRoads({ start, dest: null, steps, box: routeBox(start, start, 2 * reach),
+      ...roadSources(start, null, (n) => { busyNote = `The road map server is busy. Trying again (${n + 1} of 3)…`; }),
+      say: (t) => { clearInterval(tick2); if (dirBusy) say(t); }, pause: paint });
     clearInterval(tick2);
     if (!dirBusy) return;   // closed while loading
-    say('Following the steps…');
-    await new Promise((r) => setTimeout(r, 30));
-    let r = followDirections(buildGraph(osm), steps, start, null);
-    if (!r.ok) {
-      say('Checking the lease-road maps…');
-      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
-      if (abFeats?.length || bcFeats?.length) {
-        let merged = { osm };
-        if (abFeats?.length) merged = mergeRoads(merged.osm, abToWays(abFeats));
-        if (bcFeats?.length) merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' });
-        await new Promise((ok) => setTimeout(ok, 30));
-        r = betterResult(r, followDirections(buildGraph(merged.osm), steps, start, null));
-      }
-    }
-    if (!dirBusy) return;
-    if (!r.end || !r.pins.some(Boolean)) throw new Error(r.notes[0] || 'Couldn’t follow these steps on the road map.');
-    const [lat, lon] = r.end;
-    const s = addSite({ name: 'Site from directions', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
-      route: { start: ans.startAt ? '' : ans.start, steps: steps.map(({ text: t, km }) => ({ text: t, km, lat: null, lon: null })) } });
-    applyPins(s, r);
-    if (ans.startAt && s.route.steps[0] && s.route.steps[0].lat == null) { s.route.steps[0].lat = ans.startAt[0]; s.route.steps[0].lon = ans.startAt[1]; }
-    touch(s);
+    // A step that doesn't fit the map: no ★. Show how far the map goes and let them place it.
+    if (!r.ok || !r.end) { dirBusy = false; return showPartial(text, steps, ans, r, start); }
     dirBusy = false; hideAsk();
-    q.value = ''; $('#clear').hidden = true; state.pasted = null;
-    const notes = [`The ★ is where the directions end${r.ok ? '' : ', as far as the road map goes'}. Check it on satellite before anyone drives it, and move it if it’s off. You can rename the site above.`,
-      ...r.notes.filter((n) => !/site pin covers it|from the site/.test(n))];
-    if (r.alternatives) notes.push('Another reading of these steps ends somewhere else. Adding the missing distances makes it certain.');
-    go({ type: 'site', id: s.id, auto: { ok: true, found: true, notes, line: r.line, alternatives: 0, placed: r.pins.filter(Boolean).length, pending: null } });
+    saveFoundSite(text, steps, ans, r, r.end, true);
   } catch (err) {
-    showAsk(`<div class="ask-q">Couldn’t find the site</div><div class="ask-sub">${esc(err.message || 'Check your signal and try again.')}</div>
-      <div class="ask-btns two"><button class="btn" data-dir-again>Change the start</button><button class="btn" data-ask-done>Close</button></div>`);
+    showAsk(`<div class="ask-q">Couldn’t find the site</div><div class="ask-sub">${esc(err.busy
+      ? 'The free road map server is busy right now, even after trying 3 times. Your directions are still in the search bar, so try again in a minute.'
+      : err.message || 'Check your signal and try again.')}</div>
+      <div class="ask-btns two">${err.busy ? '<button class="btn primary" data-dir-retry>Try again</button>' : '<button class="btn" data-dir-again>Change the start</button>'}<button class="btn" data-ask-done>Close</button></div>`);
     ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
-    ask.querySelector('[data-dir-again]').addEventListener('click', () => askDirections(text, steps, { km: ans.km || {}, startGuess: ans.start || '' }, -1));
+    ask.querySelector('[data-dir-again]')?.addEventListener('click', () => askDirections(text, steps, { km: ans.km || {}, startGuess: ans.start || '', flipAsked: ans.flipAsked }, -1));
+    ask.querySelector('[data-dir-retry]')?.addEventListener('click', () => { hideAsk(); findSiteFromDirections(text, ans); });
   } finally {
     clearInterval(tick2);
     dirBusy = false;
   }
+}
+
+/** "These look written from the lease out": flip them, or search them as written. */
+function askFlip(text, steps, rev, ans) {
+  const flipped = flipDirections(steps, rev.start);
+  showAsk(`<div class="ask-q">Are these written from the lease out?</div>
+    <div class="ask-sub">They seem to start at the site and end ${rev.start ? `in ${esc(rev.start)}` : 'at the highway or town'}. The app searches from the town end, so it can turn them around:</div>
+    <ol class="ask-flip">${flipped.split('\n').map((l) => `<li>${esc(l)}</li>`).join('')}</ol>
+    <div class="ask-btns two"><button class="btn primary" data-flip-yes>Flip them</button><button class="btn" data-flip-no>Use as written</button></div>`);
+  ask.querySelector('[data-flip-yes]').addEventListener('click', () => { hideAsk(); findSiteFromDirections(flipped, { km: {}, flipAsked: true }); });
+  ask.querySelector('[data-flip-no]').addEventListener('click', () => { hideAsk(); findSiteFromDirections(text, { ...ans, flipAsked: true }); });
+}
+
+// The part of the route the map could follow, while they place the site themselves.
+const partialLayer = L.layerGroup().addTo(map);
+function clearPartial() { partialLayer.clearLayers(); }
+function showPartial(text, steps, ans, r, start) {
+  clearPartial();
+  const placed = r.pins.filter(Boolean).length;
+  if (r.line.length) L.polyline(r.line, { color: '#e5484d', weight: 5, opacity: 0.85, interactive: false }).addTo(partialLayer);
+  r.pins.forEach((p, i) => p && L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'step-pin pending', html: String(i + 1), iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false, keyboard: false }).addTo(partialLayer));
+  const pts = [start, ...r.line.filter((_, i) => i % 10 === 0), ...r.pins.filter(Boolean).map((p) => [p.lat, p.lon])];
+  const why = r.notes[0] || 'The road map doesn’t reach the end of these directions.';
+  const fitted = r.failedStep ?? placed;   // steps that fit all the way
+  showAsk(`<div class="ask-q">${fitted ? `The map fits ${fitted} of ${steps.length} steps` : 'These steps don’t fit the road map'}</div>
+    <div class="ask-sub">${esc(why)}</div>
+    <div class="ask-sub">No ★ was saved. ${r.line.length ? 'The red line is as far as the map goes. ' : ''}If you know where the site is, place it yourself (Satellite helps).</div>
+    <div class="ask-btns two"><button class="btn primary" data-dir-place>Place the site</button><button class="btn" data-ask-done>Close</button></div>`, () => clearPartial());
+  // The route in the space left between this card and the bottom sheet.
+  setSheet('mini');
+  // (A lowered sheet is slid down, not shorter: measure where its top edge is once it has moved.)
+  if (pts.length > 1) setTimeout(() => fitPoints(pts, 14, { top: ask.getBoundingClientRect().bottom + 12, bottom: innerHeight - sheet.getBoundingClientRect().top + 12 }), 450);
+  ask.querySelector('[data-ask-done]').addEventListener('click', () => { hideAsk(); clearPartial(); });
+  ask.querySelector('[data-dir-place]').addEventListener('click', () => {
+    hideAsk();
+    state.pick = { kind: 'dirsite', text, steps, ans, r };
+    const bar = $('#pickbar');
+    bar.querySelector('span').textContent = 'Tap the map where the site is (Satellite helps)';
+    bar.hidden = false;
+    setSheet('mini');
+  });
+}
+
+/** Save a site found from directions: at the end of the route (found), or where they tapped. */
+function saveFoundSite(text, steps, ans, r, [lat, lon], found) {
+  const s = addSite({ name: 'Site from directions', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
+    route: { start: ans.startAt ? '' : ans.start, steps: steps.map(({ text: t, km }) => ({ text: t, km, lat: null, lon: null })) } });
+  applyPins(s, { pins: r.pins, endKm: found ? r.endKm : undefined });
+  if (ans.startAt && s.route.steps[0] && s.route.steps[0].lat == null) { s.route.steps[0].lat = ans.startAt[0]; s.route.steps[0].lon = ans.startAt[1]; }
+  touch(s);
+  q.value = ''; $('#clear').hidden = true; state.pasted = null;
+  const placed = r.pins.filter(Boolean).length;
+  const from = sourcesNote(r.sources);
+  const notes = found
+    ? ['The ★ is where the directions end. Check it on satellite before anyone drives it, and move it if it’s off. You can rename the site above.',
+      ...(from ? [from] : []), ...r.notes.filter((n) => !/site pin covers it|from the site/.test(n))]
+    : [`You placed the ★. ${placed ? `Pins 1–${r.pins.findLastIndex(Boolean) + 1} follow the road map; set the rest yourself if you know them.` : 'Set a point on each turn if you know them.'}`,
+      ...r.notes.slice(0, 1)];
+  if (found && r.alternatives) notes.push('Another reading of these steps ends somewhere else. Adding the missing distances makes it certain.');
+  go({ type: 'site', id: s.id, auto: { ok: true, found: true, notes, line: r.line, alternatives: 0, placed, pending: null } });
 }
 
 // ================================================================== back up with email (no account)

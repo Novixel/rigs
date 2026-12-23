@@ -26,10 +26,29 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   turn on the stated side near that reading. Local nicknames (BA road, Cabin rd) don't need to be on any map; real names
   (Hwy 49, RR 115) add confidence. Every plausible reading is kept and the one that ends at the saved site wins. Pins go just
   past each turn so Google has to take that road; blank distances are filled in from the map (shown as ≈). It says when a
-  turn can't be found (lease roads are often unmapped) or when the typed km disagree with the map. Roads come from the free
-  Overpass API (four mirrors, tried in turn; can take up to a minute when busy) and are cached on the phone, so a re-run is instant.
+  turn can't be found (lease roads are often unmapped) or when the typed km disagree with the map. Roads come from OpenStreetMap
+  through GoToRig's server (`server/roads.mjs`, `/api/roads`), which keeps each area's roads for 14 days in Postgres
+  (`road_cache`, least-recently-used rows past `ROAD_CACHE_ROWS`, default 80, are dropped) so the next search nearby is quick.
+  If the server can't help, the phone asks the free Overpass API itself (four mirrors, three rounds with a pause between, then
+  a plain "busy, try again" message). Either way the answer is cached on the phone, so a re-run is instant.
+  - Alberta's road map loads with OpenStreetMap from the start (numbered roads and named lease roads for the whole area);
+    its unnamed lease roads load only around where a route stalls (`public/dirsearch.js`).
+  - Named roads are signed, so they come first: "right on RR 92" turns at Range Road 92 even when the km point somewhere
+    else, and the km only choose between roads with that number. If the map has no road by that number there, the turn
+    the km point to is used and the notes say so. Frontage and service roads ("Highway 97 Frontage Road") are not the highway.
+  - Km count along the current road from its turn: "From GP take Hwy 43 west 22 km" counts from where the shortest drive out
+    of town meets Hwy 43 (the west end of 100 Ave), not from the nearest point of the highway (the bypass, 7 km north).
+    The search for the next turn stays on that road. Short jogs (under 300 m) and short name changes (Road 219 through a
+    piece called Road 212) are driven through.
+  - Kilometres unless the sheet says miles. Shorthand: hiway, hwy43, rge rd, rng rd, twnshp, lft, rt, aprox, lse, kms.
+    "Hwy 43 turns into Hwy 2" is a new name, not a turn.
   - Starts can be highway landmarks: "From the hwy 40 traffic circle" or "From Hwy 97 & Hwy 2" are found on the road map
     (the roundabout or junction nearest the site), with the place search as a fallback. "GP", "DC" and "FSJ" are towns.
+  - "From", "out of", "outta", "leaving" all name the start. About 100 oilpatch towns in Alberta and northeast BC are built
+    in (`TOWN_LIST` in `follow.js`, centres from OpenStreetMap), and a start typed as coordinates, an LSD or an NTS location
+    is read on the phone, so the common starts need no place search (Nominatim, which refuses some networks).
+  - A road named by its name ("Jack Fish Lake Road", the map's "Jackfish Lake Road") counts as signed, like a numbered
+    one, when the map has a road called that.
   - "Continue straight on X for N km" is its own step and pin. Roundabouts count as one junction you drive straight through.
   - Local road names are matched to the map in `ROAD_ALIASES` (`public/follow.js`): Paul's Cut Across = Two Lakes Cut Across,
     the Pincher = Penny Pincher, Canfor = Canfor 2000 Rd, Gold Road = Gold Ck Rd.
@@ -57,6 +76,10 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   for me**, and saves where they end as a new site with the route. Lease-road km markers count as distances. If it needs more,
   a small card asks: where you're starting from (a town, a highway landmark, or 📍 Here), and how far before a turn when the
   directions only give a highway km post. Check the ★ on satellite; **Move the ★** fixes it.
+  - A sheet written from the lease out ("From the lease right on RR 92 ... left on Hwy 43 back to GP") is spotted, and the
+    card offers to flip it (roads in the other order, every left a right) before searching.
+  - No ★ is saved when a step doesn't fit the map. The card shows the steps that fit as a red line and offers **Place the
+    site**: tap the map, and the site is saved there with the pins that fit.
 - **Site check-ins** (`public/checkin.js`, `server/checkins.mjs`): with location on, stopped for 2 minutes on or near a likely
   site (a rig on the list, a saved site, a well drilled but not completed), a small card asks "Is this an active site?":
   Drilling now, Completion or Unknown. One tap sends it, then an optional note for the next crew. Reports are "potential"
@@ -101,6 +124,7 @@ public/            static site (no framework, no build step)
   search.js        rig search: aliases, typo tolerance, ranking
   sites.js         My sites: storage, share links, directions parsing, Google waypoints and legs
   follow.js        directions -> pins: road graph from OpenStreetMap, beam search over the steps
+  dirsearch.js     loads the roads for a route (OSM + Alberta + BC) and follows the steps on them
   abroads.js       Alberta access roads: overlay, fetch, merge into the OSM road set
   alerts.js        "your rig moved" for saved sites
   offline.js       map tiles along a route, saved for offline
@@ -113,7 +137,7 @@ public/            static site (no framework, no build step)
   data/rigs.json           built by scripts/build-data.mjs
   data/dls-townships.json  built by scripts/build-grid.mjs
 server/            GoToRig server (Node + Postgres): static files, /api/*, link previews
-  index.mjs  db.mjs  ingest.mjs (4x a day)  suggest.mjs  review.mjs
+  index.mjs  db.mjs  ingest.mjs (4x a day)  suggest.mjs  review.mjs  roads.mjs (road cache for route searches)
 scripts/
   build-data.mjs   AER ST49 + ST1, BCER rig list + well layer  →  rigs.json   (~15 s)
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
@@ -124,6 +148,9 @@ test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real ro
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
 test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
+test/dirsearch.test.mjs finding a site from directions: shorthand, miles, reversed sheets, named roads first, km from the
+                        highway turn (fixture: OSM roads west of Grande Prairie along Hwy 43), frontage roads, the Road 219
+                        jog, the road cache
 test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
                         south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```

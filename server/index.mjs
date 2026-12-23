@@ -21,7 +21,7 @@
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
@@ -39,6 +39,7 @@ import { cleanNote as cleanIdea } from '../public/checkin.js';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
+import { cleanRoadAsk, roadsFor } from './roads.mjs';
 
 const ROOT = fileURLToPath(new URL('../public/', import.meta.url));
 const PORT = +process.env.PORT || 8080;
@@ -232,6 +233,33 @@ async function checkin(req, res, path) {
   return json(req, res, 201, { ok: true, id, site });
 }
 
+// ------------------------------------------------------------------ road map for route searches (server/roads.mjs)
+// The phone asks here first; if this fails it asks OpenStreetMap itself, so an error is never fatal.
+const roadsInflight = new Map();   // the same area asked for twice at once: one fetch
+const overpassFetch = (url, opts) => fetch(url, { ...opts, headers: { 'User-Agent': 'GoToRig route search (https://gotorig.ca)' }, signal: AbortSignal.timeout(120000) });
+async function roads(req, res) {
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req, 1024); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  const ask = cleanRoadAsk(b);
+  if (!ask) return json(req, res, 400, { error: 'That area is too big or not in Canada.' });
+  if (limited(req, 'roads', 60)) return json(req, res, 429, { error: 'That’s a lot of route searches for one day.' });
+  const k = JSON.stringify(ask);
+  let job = roadsInflight.get(k);
+  if (!job) {
+    job = roadsFor(dbReady ? db() : null, ask, { fetchFn: overpassFetch }).finally(() => roadsInflight.delete(k));
+    roadsInflight.set(k, job);
+  }
+  try {
+    const { gz, cached } = await job;
+    const body = /\bgzip\b/.test(req.headers['accept-encoding'] || '') ? Buffer.alloc(2048) : gunzipSync(gz);   // only its size is read when gz goes out
+    return send(req, res, 200, body, TYPES['.json'], { 'Cache-Control': 'no-store', 'X-Gz': gz, 'X-Roads': cached ? 'cached' : 'fetched' });
+  } catch (e) {
+    console.error('roads:', e.cause?.message || e.message);
+    return json(req, res, 503, { error: e.message });
+  }
+}
+
 // ------------------------------------------------------------------ back up with email (server/restore.mjs)
 // The link in the email always points at the real site (never the request's Host, which a sender can set).
 const RESTORE_ORIGIN = /^https?:\/\/[a-z0-9.:-]+$/i.test(process.env.RESTORE_ORIGIN || '') ? process.env.RESTORE_ORIGIN : SITE;
@@ -355,6 +383,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/ideas') return await idea(req, res);
     if (req.method === 'POST' && /^\/api\/restore\/(start|verify|pull|push|delete)$/.test(path)) return await restore(req, res, path.slice(13));
     if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
+    if (req.method === 'POST' && path === '/api/roads') return await roads(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
