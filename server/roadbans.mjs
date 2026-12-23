@@ -11,7 +11,8 @@ import { readFileSync } from 'node:fs';
 import { pdfLines } from './pdftext.mjs';
 import { loadTownships, townshipsLoaded, gridRoadLines } from '../public/geo.js';
 import { AB_ROADS } from '../public/abroads.js';
-import { AB_SOURCE, AB_PDF, BC_SOURCE, BC_AREA, BC_AREAS, parseAbList, parseBcNotice, splitDesc, parseEnd, dirVector } from '../public/bans.js';
+import { AB_SOURCE, AB_PDF, BC_SOURCE, BC_AREA, BC_AREAS, parseAbList, parseBcNotice, splitDesc, parseEnd, dirVector,
+  AB_SUMMARY_API, AB_SUMMARY_DATASET, parseAbSummary, banKey, banDates } from '../public/bans.js';
 
 const UA = { 'User-Agent': 'GoToRig road bans (gotorig.ca)' };
 const R = 6371008.8, rad = Math.PI / 180;
@@ -299,6 +300,21 @@ export async function fetchAbBans({ fetchImpl = fetch } = {}) {
   if (!ab.list || !ab.created) throw new Error('Alberta road ban list: couldn’t read it (the PDF may have changed)');
   return ab;
 }
+/**
+ * Alberta's newest yearly road ban summary (open.alberta.ca, Open Government Licence – Alberta):
+ * { year, url, segs }. Downloaded again only when a newer year is posted.
+ */
+export async function fetchAbSummary({ fetchImpl = fetch, have = null } = {}) {
+  const j = await get(AB_SUMMARY_API, fetchImpl, 'json');
+  const res = (j?.result?.resources || [])
+    .map((r) => ({ url: r.url, year: +(/(20\d\d)/.exec(`${r.name} ${r.url}`)?.[1] || 0), pdf: /pdf/i.test(`${r.format} ${r.url}`) }))
+    .filter((r) => r.pdf && r.year && /^https:\/\/open\.alberta\.ca\//.test(r.url)).sort((a, b) => b.year - a.year)[0];
+  if (!res) throw new Error('Alberta road ban summary: no yearly list on open.alberta.ca');
+  if (have?.url === res.url && have.segs?.length) return have;
+  const segs = parseAbSummary(pdfLines(await get(res.url, fetchImpl, 'buf')));
+  if (!segs.length) throw new Error(`Alberta road ban summary ${res.year}: couldn’t read it (the PDF may have changed)`);
+  return { year: res.year, url: res.url, segs };
+}
 export async function fetchBcBans({ fetchImpl = fetch } = {}) {
   const areas = [];
   for (let n = 1; n <= BC_AREAS.length; n++) {
@@ -324,6 +340,26 @@ export async function refreshRoadBans(store, { fetchImpl = fetch, log = () => {}
       const placed = await placeAbRows(ab.rows, { fetchImpl, log });
       log(`road bans: Alberta list ${ab.list} (${ab.created}): ${ab.rows.length} roads, ${placed} placed on the map`);
     }
+    // When each ban started. The live list only has its own date, so: Alberta's yearly summary, and
+    // what GoToRig sees change from one list to the next (kept as 'bans-history', not sent to phones).
+    const hist = (await store.get('bans-history')) || {};
+    try { hist.summary = await fetchAbSummary({ fetchImpl, have: hist.summary }); } catch (e) { log('road bans: ' + e.message); }
+    const key = (r) => `${banKey(r.road, r.desc)}|${r.pct}`;
+    const before = have.ab && have.ab.list !== ab.list ? new Set(have.ab.rows.map(key)) : null;
+    const seen = {};
+    for (const r of ab.rows) {
+      const k = key(r);
+      if (hist.seen?.[k]) seen[k] = hist.seen[k];
+      else if (before && !before.has(k)) seen[k] = ab.effective || ab.created;   // new on this list
+    }
+    for (const c of ab.lifted) if (c.action === 'imposed' && c.on && c.pct) seen[`${banKey(c.road, c.desc)}|${c.pct}`] ??= c.on;
+    hist.seen = seen;
+    await store.set('bans-history', hist);
+    for (const r of ab.rows) {
+      const d = banDates(r, hist.summary?.segs, seen, { year: hist.summary?.year });
+      for (const f of ['since', 'sinceFrom', 'after', 'lastLifted']) if (d[f]) r[f] = d[f]; else delete r[f];
+    }
+    if (hist.summary) ab.summary = { year: hist.summary.year, url: hist.summary.url, source: AB_SUMMARY_DATASET };
     const why = ab.rows.filter((r) => r.why).length;
     if (why) log(`road bans: ${why} Alberta rows listed without a map line`);
     for (const r of ab.rows) delete r.why;

@@ -226,7 +226,15 @@ highway, or whose pins or recorded drive run along a ban, says so on its page.
   are kept; names, phone numbers and emails in the notices are dropped (`public/bans.js`).
 - Refreshed by the ingest job (4x a day) into the kv table as `bans`; served at `GET /api/bans`. A province that
   can't be read keeps its last list, marked as not rechecked.
-- Not yet: 511 Alberta's API (it needs a developer key), and county and municipal bans.
+- **When each ban started:** the live list only carries its own date, so each Alberta row gets its start from Alberta's
+  yearly road ban summary (open.alberta.ca dataset `road-ban-list`, Open Government Licence – Alberta: every change and
+  lift per road section), or from the list GoToRig first saw it on (kept as `bans-history` in the kv table, not sent to
+  phones). Rows that started after the newest summary say "started after Dec 31, <year>". "Last lifted" is when that
+  stretch was last freed up. The list's "changes" section gives lifts (and new bans) with their date. Alberta sets no end
+  dates ahead; BC's notices say "until further notice".
+- **Counties:** no one publishes municipal bans together and each county posts them its own way (news posts, orders,
+  PDFs, no open licence), so the list links to the counties' own pages and Alberta's directory of road authorities.
+- Not yet: 511 Alberta's API (it needs a developer key).
 
 
 Everything stays on the phone as before. The email only links a copy on the server, so a new phone can get it back.

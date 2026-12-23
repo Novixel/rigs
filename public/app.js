@@ -26,7 +26,7 @@ import {
   wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
 } from './layers.js';
 import { pickDeal } from './deals.js';
-import { routeBans, highwaysIn } from './bans.js';
+import { routeBans, highwaysIn, COUNTY_BAN_PAGES, AB_ROAD_AUTHORITIES } from './bans.js';
 import { newIdeaRef, tipLink } from './tip.js';
 
 /* global L */
@@ -908,7 +908,7 @@ const LAYER_INFO = {
   grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
   roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
   wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
-  bans: ['Road bans', 'Alberta’s highway road bans as lines (amber 90%, red 75%, dark red 50% axle weight; tap one), plus the full list with BC’s seasonal load restrictions. County and municipal bans aren’t included yet.', 'Government of Alberta Road Ban List · BC Ministry of Transportation and Transit'],
+  bans: ['Road bans', 'Alberta’s highway road bans as lines (amber 90%, red 75%, dark red 50% axle weight; tap one), plus the full list with BC’s seasonal load restrictions and when each ban started. Counties: links to their own pages.', 'Government of Alberta Road Ban List and road ban summary (OGL-Alberta) · BC Ministry of Transportation and Transit'],
   fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
   fuel: ['Fuel stops', 'Gas stations and truck stops. UFA, Co-op and cardlocks are the bigger dark dots. Tap one for diesel, DEF, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
   stop: ['Pullouts and rest stops', 'Rest areas, highway service stops, pullouts, brake checks and chain-up areas. BC rest areas show toilets, room for big trucks and season.', 'OpenStreetMap · BC Ministry of Transportation (OGL-BC)'],
@@ -939,6 +939,14 @@ function renderLayers() {
 // ---------------------------------------------------------------- Road bans list
 const longDate = (iso) => (iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', { year: 'numeric', month: 'short', day: 'numeric' }) : '');
 const banRoad = (r) => (/^\d{1,3}[A-Z]?$/.test(r.road) ? `Hwy ${r.road}` : r.road);
+/** "since Mar 6, 2025" / "started after Dec 31, 2025" / "" for an Alberta row; plus when that stretch was last lifted. */
+function banWhen(r) {
+  const parts = [];
+  if (r.since) parts.push(`since ${longDate(r.since)}`);
+  else if (r.after) parts.push(`started after ${longDate(r.after)} (Alberta posts the start dates each January)`);
+  if (r.lastLifted) parts.push(`last lifted ${longDate(r.lastLifted)}`);
+  return parts.join(' · ');
+}
 const AB_SECTION = { highway: 'Provincial highways', access: 'Access roads from highways', reserve: 'Roads on First Nations reserves', metis: 'Métis settlements', district: 'Improvement districts' };
 function renderBans(v) {
   const el = panel();
@@ -957,19 +965,28 @@ function renderBans(v) {
   el.innerHTML = `<div class="card banlist">
     <button class="back" data-back>‹ Back</button>
     <h2>Road bans</h2>
-    <p class="hint">From the provinces’ own lists, as published. Check the source before you haul: bans change with short notice, and county and municipal bans aren’t here yet.</p>
+    <p class="hint">From the provinces’ own lists, as published, with when each ban started. Check the source before you haul: bans change with short notice. County bans: links at the end of Alberta’s list.</p>
     ${ab ? `<h3>Alberta</h3>
       <div class="bansrc">Road Ban List ${esc(ab.list)} · effective ${esc(longDate(ab.effective))} · list dated ${esc(longDate(ab.created))}${ab.stale ? ' · <b>couldn’t check for a newer list</b>' : ''} ·
-        <a href="${esc(ab.pdf || ab.source)}" target="_blank" rel="noopener">source</a> (Government of Alberta, “for information purposes only”)</div>
+        <a href="${esc(ab.pdf || ab.source)}" target="_blank" rel="noopener">source</a> (Government of Alberta, “for information purposes only”)${ab.summary ? ` · start dates from Alberta’s <a href="${esc(ab.summary.source)}" target="_blank" rel="noopener">${esc(String(ab.summary.year))} road ban summary</a> (Open Government Licence – Alberta) and the lists GoToRig has read` : ''}</div>
       ${Object.entries(groups).map(([sec, rows]) => `<h4>${esc(AB_SECTION[sec] || sec)}</h4><ul class="list">${rows.map(([r, i]) => `<li class="${v.row === i ? 'ban-focus' : ''}" data-banrow="${i}">
         <span class="ban-pct p${r.pct}">${r.pct}%</span> <b>${esc(banRoad(r))}</b> ${esc(r.desc)}
-        <div class="muted">${r.line ? `<a href="#" data-banmap="${i}">on the map</a> · about ${r.km} km` : 'not placed on the map'}</div></li>`).join('')}</ul>`).join('')}
-      ${ab.lifted?.length ? `<div class="muted">Lifted on this list: ${ab.lifted.map((r) => esc(`${banRoad(r)} ${r.desc}`)).join('; ')}</div>` : ''}
+        <div class="muted">${banWhen(r) ? esc(banWhen(r)) + ' · ' : ''}${r.line ? `<a href="#" data-banmap="${i}">on the map</a> · about ${r.km} km` : 'not placed on the map'}</div></li>`).join('')}</ul>`).join('')}
+      ${ab.lifted?.length ? `<h4>Changes on this list</h4><ul class="list">${ab.lifted.map((r) => {
+        const when = r.on ? (r.on > new Date().toISOString().slice(0, 10) ? `from ${longDate(r.on)}` : longDate(r.on)) : '';
+        const what = r.action === 'imposed' ? `${r.pct ? r.pct + '% ' : ''}ban starts` : `${r.pct ? r.pct + '% ' : ''}ban lifted`;
+        return `<li><b>${esc(banRoad(r))}</b> ${esc(r.desc)}<div class="muted">${esc(what)}${when ? ' ' + esc(when) : ''}</div></li>`;
+      }).join('')}</ul>` : ''}
+      <div class="muted">End dates: Alberta doesn’t set them ahead. A ban stays until a new list lifts it (spring bans usually lift in late May or June; “last lifted” is when that stretch was last freed up).</div>
       ${ab.note ? `<div class="muted">${esc(ab.note)}</div>` : ''}
+      <h4>County and municipal roads</h4>
+      <div class="muted">Counties set their own bans and post them their own way, so they aren’t copied here. Check the county’s page:
+        ${COUNTY_BAN_PAGES.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join(' · ')} ·
+        <a href="${esc(AB_ROAD_AUTHORITIES)}" target="_blank" rel="noopener">every other county (Alberta’s directory)</a></div>
       <div class="muted">Percent is the axle weight allowed. Every other provincial highway: 100%.</div>` : ''}
     ${bc ? `<h3>British Columbia</h3>
       <div class="bansrc">Seasonal load restrictions by service area · checked ${esc(ago(bc.fetchedAt))}${bc.stale ? ' · <b>couldn’t check for newer notices</b>' : ''} · <a href="${esc(bc.source)}" target="_blank" rel="noopener">source</a> (BC Ministry of Transportation and Transit)</div>
-      ${bcOn.length ? `<ul class="list">${bcOn.map((a) => `<li><b>${esc(a.area)}</b> <span class="muted">· ${a.status === 'year-round' ? 'year-round restrictions' : 'effective ' + esc(longDate(a.effective))} · <a href="${esc(a.source)}" target="_blank" rel="noopener">notice</a></span>
+      ${bcOn.length ? `<ul class="list">${bcOn.map((a) => `<li><b>${esc(a.area)}</b> <span class="muted">· ${a.status === 'year-round' ? 'year-round restrictions' : 'since ' + esc(longDate(a.effective)) + (a.untilFurtherNotice ? ', until further notice' : '')} · <a href="${esc(a.source)}" target="_blank" rel="noopener">notice</a></span>
         <ul>${a.lines.filter((l) => l.pct != null).map((l) => `<li><span class="ban-pct p${l.pct}">${l.pct}%</span> ${esc(l.text)}</li>`).join('')}</ul></li>`).join('')}</ul>` : '<div class="sub">No load restrictions posted.</div>'}
       ${bcOff ? `<div class="muted">${bcOff} other service areas: no restrictions posted (rescinded, or none this season).</div>` : ''}` : ''}
     ${footer()}
