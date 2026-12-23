@@ -4,6 +4,8 @@ import pg from 'pg';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 
 let pool = null;
+/** Tests only: use this pool (e.g. an in-memory database) instead of DATABASE_URL. */
+export function useDb(p) { pool = p; }
 export function db() {
   if (pool || !process.env.DATABASE_URL) return pool;
   const url = process.env.DATABASE_URL;
@@ -108,6 +110,34 @@ create table if not exists checkins (
 );
 create index if not exists checkins_site on checkins (site_id, created_at desc);
 create index if not exists checkins_at on checkins (created_at);
+-- back up with email, no account (server/restore.mjs): a keyed hash of the email, never the address
+create table if not exists restore_backups (
+  id          serial primary key,
+  email_hash  text not null unique,
+  data        jsonb,                          -- { v, sites, layers, base } (public/restore.js)
+  version     integer not null default 0,     -- +1 on every save, so two phones don't overwrite each other unseen
+  bytes       integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  used_at     timestamptz not null default now()  -- last save or restore; deleted after 2 years without one
+);
+create table if not exists restore_phones (      -- linked phones: a hash of each phone's own key
+  token_hash  text primary key,
+  backup_id   integer not null references restore_backups (id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  last_seen   timestamptz not null default now()
+);
+create table if not exists restore_codes (       -- emailed codes and links (hashes), good for 30 minutes
+  id          serial primary key,
+  email_hash  text not null,
+  code_hash   text not null,
+  link_hash   text not null unique,
+  expires_at  timestamptz not null,
+  tries       integer not null default 0,
+  used        boolean not null default false,
+  created_at  timestamptz not null default now()
+);
+create index if not exists restore_codes_email on restore_codes (email_hash, created_at desc);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,

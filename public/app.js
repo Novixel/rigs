@@ -14,6 +14,7 @@ import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
+import { cleanEmail, cleanCode, maskEmail, makePayload, cleanPayload } from './restore.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 import {
   newRecording, addFix, tripKm, makeTrack, trackLines, saveRecording, loadRecording, clearRecording, nextStep, saveOdometer, loadOdometer,
@@ -112,7 +113,7 @@ document.querySelectorAll('[data-base]').forEach((b) => b.addEventListener('clic
   base = bases[b.dataset.base].addTo(map);
   base.bringToBack?.();
   document.querySelectorAll('[data-base]').forEach((x) => x.classList.toggle('on', x === b));
-  localStorage.setItem('rigs-base', b.dataset.base);
+  if ((localStorage.getItem('rigs-base') || 'map') !== b.dataset.base) { localStorage.setItem('rigs-base', b.dataset.base); markDirty(); }
 }));
 if (localStorage.getItem('rigs-base') === 'sat') document.querySelector('[data-base="sat"]').click();
 $('#layers-open').addEventListener('click', () => (state.view.type === 'layers' ? goBack() : go({ type: 'layers' })));
@@ -128,6 +129,7 @@ const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger tar
 const poiLayer = L.layerGroup().addTo(map);
 const poiCells = { fuel: new Map(), stop: new Map(), stay: new Map(), new: new Map() };   // "lat/lon" -> rows | Promise
 function setLayer(k, on, { tell = false } = {}) {
+  if (layersOn[k] !== on) markDirty();
   layersOn[k] = on;
   saveLayers(localStorage, layersOn);
   const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
@@ -277,6 +279,7 @@ async function loadData() {
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
       showSupporter();
+      if (c.restore) { syncBackup(); if (state.view.type === 'sites' && !panel().contains(document.activeElement)) render(); }
       if ((c.ad || c.supporter?.on || state.view.type === 'signup') && (state.view.type === 'list' || state.view.type === 'rig' || state.view.type === 'signup') && document.activeElement !== q) render();
     }).catch(() => { state.config = state.config || {}; if (state.view.type === 'signup') render(); });
   }
@@ -435,6 +438,7 @@ function persist() {
   if (!saveSites(state.sites)) toast('Could not save: this browser’s storage is full or blocked', 4000);
   navigator.storage?.persist?.().catch(() => {});   // ask the browser not to evict our data
   drawSites();
+  markDirty();   // email backup, if this phone is linked
 }
 function touch(site) { site.updated = Date.now(); persist(); }
 function addSite(fields) {
@@ -521,6 +525,12 @@ function route() {
   if (h === 'layers') return go({ type: 'layers' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
   if (h.startsWith('drive=') && siteById(h.slice(6))) return go({ type: 'drive', id: h.slice(6) }, { push: false });
+  if (raw.startsWith('restore=')) {   // the link in an email-backup email
+    const link = raw.slice(8);
+    history.replaceState(null, '', '#sites');   // used once: don't try it again on reload
+    linkFromEmail(link);
+    return go({ type: 'sites' }, { push: false });
+  }
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
     history.replaceState(null, '', location.pathname + location.search);   // don't import twice on reload
@@ -900,14 +910,16 @@ function renderSites() {
       <button class="btn" data-import>Restore from a file</button>
     </div>
     <input type="file" accept=".json,application/json" data-file hidden>
-    <p class="hint">Sites, notes and routes are stored in this browser on this phone only. Nothing is uploaded.
+    <p class="hint">Sites, notes and routes are stored in this browser on this phone${backupState()?.token ? ', with a copy in your email backup' : '. Nothing is uploaded'}.
       Clearing browser data removes them, so back up now and then. To send a site to your crew, open it and tap Share.</p>
+    ${backupSection()}
   </div>`;
   on('[data-back]', 'click', () => go({ type: 'list' }));
   on('[data-site]', 'click', (b) => go({ type: 'site', id: b.dataset.site }));
   on('[data-export]', 'click', exportSites);
   on('[data-import]', 'click', () => panel().querySelector('[data-file]').click());
   on('[data-file]', 'change', (input) => importSites(input.files[0]));
+  bindBackup();
   if (list.length) fitPoints(list.map((s) => [s.lat, s.lon]), 12);
 }
 
@@ -1561,7 +1573,7 @@ function renderPrivacy() {
     <h2>Privacy</h2>
     <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
     <h3>On your phone</h3>
-    <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy.
+    <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy unless you turn on email backup.
       Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
       A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
@@ -1569,6 +1581,9 @@ function renderPrivacy() {
       If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
       you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
       when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      If you back up with email: a copy of your saved sites, routes, recorded drives and map layer choices, and a scrambled
+      form of your email that can’t be turned back into the address. Your address is only used to send you a code, when you type it.
+      Deleting the backup (in My sites) removes it; a backup nobody uses for 2 years is deleted.
       GoToRig doesn’t store IP addresses.</p>
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
@@ -1577,7 +1592,7 @@ function renderPrivacy() {
       the BC Energy Regulator), and road data from OpenStreetMap services (and, for routes in BC, the BC Energy Regulator).
       Tapping the map with wells or facilities on asks those governments’ map services what is at that spot.
       All of these servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
-      which keep their usual short-lived server logs.</p>
+      which keep their usual short-lived server logs. Email backup codes are sent through Resend.</p>
     <h3>Contact</h3>
     <p>To have your email or anything you sent removed, or for any privacy question, email
       <a href="mailto:novixel@novixel.ca?subject=GoToRig%20privacy">novixel@novixel.ca</a>.</p>
@@ -2048,6 +2063,148 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
     clearInterval(tick2);
     dirBusy = false;
   }
+}
+
+// ================================================================== back up with email (no account)
+// public/restore.js, server/restore.mjs. Everything stays on the phone as before; the email only
+// links a copy on GoToRig's server so a new phone can get it back. Linking: type the email, get a
+// 6-digit code and a link, use either. A linked phone sends its saved sites (routes, notes,
+// recorded drives) and map layers a few seconds after they change. Only shown when the server has
+// email backup switched on.
+const BACKUP_KEY = 'gotorig-backup-v1';   // { token, email (masked), version, at, dirty }
+const backupState = () => { try { return JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); } catch { return null; } };
+const setBackupState = (b) => { try { b ? localStorage.setItem(BACKUP_KEY, JSON.stringify(b)) : localStorage.removeItem(BACKUP_KEY); } catch { /* blocked */ } };
+const backupOn = () => !!state.config?.restore;
+const myPayload = () => makePayload(state.sites, layersOn, localStorage.getItem('rigs-base') === 'sat' ? 'sat' : 'map');
+// Called from persist(), setLayer() and the base-map buttons. Hoisted, and reads storage directly,
+// because those run while the app is still starting up.
+function markDirty() {
+  let b;
+  try { b = JSON.parse(localStorage.getItem('gotorig-backup-v1') || 'null'); } catch { return; }
+  if (!b?.token) return;
+  b.dirty = true;
+  try { localStorage.setItem('gotorig-backup-v1', JSON.stringify(b)); } catch { return; }
+  clearTimeout(markDirty.timer);
+  markDirty.timer = setTimeout(() => syncBackup(), 8000);
+}
+async function restoreApi(step, body) {
+  const r = await fetch(`api/restore/${step}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, ...j };
+}
+/** Bring a backup into this phone: sites merge (the newer edit wins); a restore also takes its map layers. */
+function applyBackup(data, { layers = false } = {}) {
+  const d = cleanPayload(data);
+  if (!d) return 0;
+  const { list, added, updated } = mergeSites(state.sites, d.sites);
+  if (added || updated) { state.sites = list; saveSites(state.sites); drawSites(); }
+  if (layers) {
+    for (const k of LAYERS) if (typeof d.layers[k] === 'boolean' && d.layers[k] !== layersOn[k]) setLayer(k, d.layers[k]);
+    if ((localStorage.getItem('rigs-base') || 'map') !== d.base) document.querySelector(`[data-base="${d.base}"]`)?.click();
+  }
+  return added + updated;
+}
+let syncing = null;
+/** Send this phone's data if it changed. Another phone saved in between → merge its copy, then send. */
+async function syncBackup({ force = false } = {}) {
+  const b = backupState();
+  if (!b?.token || !backupOn() || !navigator.onLine || (!b.dirty && !force)) return;
+  if (syncing) return syncing;
+  syncing = (async () => {
+    for (let i = 0; i < 3; i++) {
+      const r = await restoreApi('push', { token: b.token, base: b.version, data: myPayload() });
+      if (r.status === 200) { setBackupState({ ...b, version: r.version, at: Date.now(), dirty: false }); return true; }
+      if (r.status === 409) { applyBackup(r.data); b.version = r.version; continue; }
+      if (r.status === 401) { setBackupState(null); toast('Email backup is off on this phone. Link it again in My sites.', 6000); return false; }
+      throw new Error(r.error || `server said ${r.status}`);
+    }
+    return false;
+  })().catch(() => false).finally(() => { syncing = null; if (state.view.type === 'sites') render(); });
+  return syncing;
+}
+window.addEventListener('online', () => syncBackup());
+
+/** A code or link worked: this phone is linked. Bring in any saved copy, then send the merged one. */
+async function linked(r, email) {
+  const had = r.data?.sites?.length ? applyBackup(r.data, { layers: true }) : 0;
+  setBackupState({ token: r.token, email: email ? maskEmail(email) : '', version: r.version, at: 0, dirty: true });
+  state.backupAsk = null;
+  await syncBackup({ force: true });
+  toast(had ? `Restored ${had} saved site${had === 1 ? '' : 's'} from your backup. This phone is backed up now.` : 'This phone is backed up with your email now.', 6000);
+  go({ type: 'sites' });
+}
+async function linkFromEmail(link) {
+  for (let i = 0; i < 60 && state.server && state.config === undefined; i++) await new Promise((r) => setTimeout(r, 250));   // settings still loading
+  if (!backupOn()) { toast('Email backup isn’t available right now. Try the link again later.', 5000); return go({ type: 'sites' }, { push: false }); }
+  toast('Checking your link…', 2000);
+  const r = await restoreApi('verify', { link }).catch(() => ({ status: 0, error: 'No signal. Try the link again when you have some.' }));
+  if (r.status === 200) return linked(r, '');
+  toast(r.error || 'That link didn’t work. Ask for a new code.', 6000);
+  go({ type: 'sites' }, { push: false });
+}
+
+/** The "Back up with email" part of My sites. */
+function backupSection() {
+  if (!backupOn()) return '';
+  const b = backupState(), ask = state.backupAsk;
+  if (b?.token) {
+    const when = b.at ? ago(new Date(b.at).toISOString()) : '';
+    return `<div class="backup"><h3>Backed up with email</h3>
+      <p class="hint">✓ Linked to ${esc(b.email || 'your email')}${b.dirty ? ' · waiting to save' : when ? ` · saved ${esc(when)}` : ''}.
+        On a new phone, open My sites and type the same email to get everything back.</p>
+      <div class="actions"><button class="btn" data-bk-now>Back up now</button><button class="btn" data-bk-stop>Stop and delete the backup</button></div></div>`;
+  }
+  if (ask?.sent) {
+    return `<div class="backup"><h3>Back up with email</h3>
+      <form data-bk-code novalidate><label class="field">We sent a 6-digit code to ${esc(ask.email)}. Type it here, or tap the link in the email on this phone.
+        <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" required></label>
+        <div class="actions"><button class="btn primary" type="submit">Link this phone</button><button class="btn" type="button" data-bk-back>Use a different email</button></div></form>
+      <p class="hint">Not there? Check junk mail. Codes work for 30 minutes.</p></div>`;
+  }
+  return `<div class="backup"><h3>Back up with email</h3>
+    <p class="hint">Keep your sites, routes and map layers if you lose or change phones. No account or password: we email you a code.
+      Everything stays on this phone too.</p>
+    <form data-bk-email novalidate><label class="field">Your email<input name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.ca" value="${esc(ask?.email || '')}" required></label>
+      <input name="website" tabindex="-1" autocomplete="off" class="hp" aria-hidden="true">
+      <button class="btn wide" type="submit">Send me a code</button></form>
+    <p class="hint">Got a new phone? Do the same here to get your sites back.</p></div>`;
+}
+function bindBackup() {
+  const fe = panel().querySelector('[data-bk-email]');
+  fe?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (fe.website.value) return;
+    const email = cleanEmail(fe.email.value);
+    if (!email) { toast('That email address doesn’t look right.', 3000); return fe.email.focus(); }
+    hideKeyboard();
+    const btn = fe.querySelector('[type=submit]');
+    btn.disabled = true; btn.textContent = 'Sending…';
+    const r = await restoreApi('start', { email }).catch(() => ({ status: 0, error: 'No signal. Try again when you have some.' }));
+    if (r.status === 200) { state.backupAsk = { email, sent: true }; render(); }
+    else { toast(r.error || 'The email couldn’t be sent.', 5000); btn.disabled = false; btn.textContent = 'Send me a code'; }
+  });
+  const fc = panel().querySelector('[data-bk-code]');
+  fc?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = cleanCode(fc.code.value);
+    if (!code) { toast('Type the 6-digit code from the email.', 3000); return fc.code.focus(); }
+    hideKeyboard();
+    const btn = fc.querySelector('[type=submit]');
+    btn.disabled = true; btn.textContent = 'Checking…';
+    const r = await restoreApi('verify', { email: state.backupAsk.email, code }).catch(() => ({ status: 0, error: 'No signal. Try again when you have some.' }));
+    if (r.status === 200) return linked(r, state.backupAsk.email);
+    toast(r.error || 'That didn’t work.', 5000);
+    btn.disabled = false; btn.textContent = 'Link this phone';
+  });
+  on('[data-bk-back]', 'click', () => { state.backupAsk = { email: state.backupAsk?.email || '' }; render(); });
+  on('[data-bk-now]', 'click', async () => { toast('Backing up…', 1500); toast(await syncBackup({ force: true }) ? 'Backed up' : 'Couldn’t back up right now. It will try again.', 3000); });
+  on('[data-bk-stop]', 'click', async () => {
+    if (!confirm('Delete the backup from GoToRig and stop backing up? Your sites stay on this phone. Other phones linked to this email stop backing up too.')) return;
+    const b = backupState();
+    const r = await restoreApi('delete', { token: b?.token }).catch(() => ({ status: 0 }));
+    if (r.status === 200 || r.status === 401) { setBackupState(null); toast('Backup deleted. Your sites are still on this phone.', 4000); render(); }
+    else toast(r.error || 'No signal. Try again when you have some.', 4000);
+  });
 }
 
 // ================================================================== boot

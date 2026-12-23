@@ -8,7 +8,9 @@
 //   3. deletes the launch-news sign-ups listed in OPS_FORGET ("a@b.ca, c@d.ca"), for anyone who
 //      asks to be removed, and prints how many sign-ups there are;
 //   4. takes down the check-in notes listed in OPS_HIDE_NOTES ("12, 15") and prints the latest notes;
-//   5. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
+//   5. deletes used-up email-backup codes, and email backups nobody has saved or restored for 2 years,
+//      and prints how many email backups there are;
+//   6. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
 //      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv.
 // Run it now from the dashboard (ops → Run now) or with Railway's run-cron.
 import { db, closeDb, migrate } from './db.mjs';
@@ -17,6 +19,7 @@ import { makeBackup, backupSummary } from './backup.mjs';
 import { bucketFromEnv, putObject } from './s3.mjs';
 import { emailList } from './supporter.mjs';
 import { recentNotes, hideNotes } from './checkins.mjs';
+import { tidyRestore } from './restore.mjs';
 
 /** The sign-up list as CSV (email,signed_up). */
 export const signupsCsv = (rows) => 'email,signed_up\n' + rows.map((r) => `${r.email},${new Date(r.created_at).toISOString()}`).join('\n') + (rows.length ? '\n' : '');
@@ -46,6 +49,9 @@ async function main() {
   if (hide.length) console.log(`Took down ${await hideNotes(hide)} check-in note(s). Clear OPS_HIDE_NOTES now.`);
   const notes = await recentNotes(30);
   console.log(notes.length ? `Latest check-in notes (take one down with OPS_HIDE_NOTES=<number>):\n${notes.map((n) => `#${String(n.id).padEnd(5)} ${n.created_at.toISOString().slice(0, 16).replace('T', ' ')} ${n.hidden ? '(taken down) ' : ''}${n.label ? `[${n.label}] ` : ''}${n.note}`).join('\n')}` : 'Check-in notes: none.');
+
+  const t = await tidyRestore(p);
+  console.log(`Email backups: ${t.backups} (${Math.round(t.bytes / 1024)} KB)${t.old ? `; deleted ${t.old} untouched for 2 years` : ''}.`);
 
   const bucket = bucketFromEnv();
   const b = await makeBackup(p);

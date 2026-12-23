@@ -365,3 +365,8 @@ body.kb-open.has-bar #map { top: 0; }
 .cknotes { list-style: none; margin: 6px 0 0; padding: 0; }
 .cknotes li { margin: 3px 0; }
 .cknotes span { color: var(--muted); font-size: 12px; }
+
+/* back up with email (My sites) */
+.backup { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+.backup h3 { margin: 10px 0 4px; }
+.backup form .field { display: block; margin: 6px 0 10px; }
