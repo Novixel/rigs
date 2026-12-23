@@ -108,6 +108,12 @@ create table if not exists checkins (
 );
 create index if not exists checkins_site on checkins (site_id, created_at desc);
 create index if not exists checkins_at on checkins (created_at);
+create table if not exists ideas (                 -- feature ideas sent with a tip (server/money.mjs); read in the ops logs
+  id          serial primary key,
+  ref         text not null unique,           -- also on the tip link, to match a tip to its idea
+  idea        text not null,
+  created_at  timestamptz not null default now()
+);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,
@@ -194,6 +200,17 @@ export async function lastRuns(n = 5) {
 /** Store a sign-up. Resolves to true when new, false when the address was already on the list. */
 export async function addSignup(email) {
   return (await db().query('insert into signups (email) values ($1) on conflict (email) do nothing returning email', [email])).rowCount === 1;
+}
+
+/** Store a feature idea sent with a tip. Resolves to true when new (a reference is only used once). */
+export async function addIdea(ref, idea) {
+  return (await db().query('insert into ideas (ref, idea) values ($1, $2) on conflict (ref) do nothing', [ref, idea])).rowCount === 1;
+}
+/** The latest ideas, newest first (for the ops job). */
+export async function recentIdeas(n = 30) {
+  const p = db();
+  if (!p) return [];
+  return (await p.query('select id, ref, idea, created_at from ideas order by id desc limit $1', [n])).rows;
 }
 
 export async function addSuggestion(x) {

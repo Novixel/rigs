@@ -274,6 +274,8 @@ body.kb-open.has-bar #map { top: 0; }
 .prolist { margin: 4px 0 12px; padding-left: 20px; line-height: 1.45; }
 .prolist li { margin: 4px 0; }
 .dealspot .ad-label { color: #ffb37a; }
+.tiplink { margin: 14px 0 0; font-size: 13px; text-align: center; }
+.tiplink a { color: var(--muted); }
 
 /* opening text (also what search engines read before the app draws the list) */
 .panel h1 { margin: 4px 0 8px; font-size: 22px; line-height: 1.2; }

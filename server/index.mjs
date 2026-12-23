@@ -7,9 +7,10 @@
 //                      (server/places.mjs), for the map layers
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
-//   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals } (ads, Pro and deals are null while off)
+//   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals, tip } (ads, Pro, deals and tips are null while off)
 //   POST /api/signup   launch news by email (supporter bar; see supporter.mjs)
 //   POST /api/pro/check  checks a GoToRig Pro key (only while PRO_ENABLED; see money.mjs)
+//   POST /api/ideas    a feature idea sent with a tip (only while TIP_URL is set; see money.mjs)
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET  /api/checkins      site check-ins: sites crews have reported on in the last 60 days (server/checkins.mjs)
 //   POST /api/checkins      "Is this an active site?" answered on site; POST /api/checkins/note adds a note to it
@@ -26,10 +27,11 @@ import { cleanSuggestion, text } from './suggest.mjs';
 import { currentAd } from './ads.mjs';
 import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPage, SITE, CF_ANALYTICS } from './web.mjs';
 import { supporterConfig, cleanEmail } from './supporter.mjs';
-import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup, kvStore } from './db.mjs';
+import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup, addIdea, kvStore } from './db.mjs';
 import { splitByCell, cellInRange } from './places.mjs';
 import { cleanCheckin, addCheckin, addNote, cleanNote, phoneOk, phoneHash, checkinSites } from './checkins.mjs';
-import { proConfig, checkKey, currentDeals } from './money.mjs';
+import { proConfig, checkKey, currentDeals, tipConfig, ideaRefOk } from './money.mjs';
+import { cleanNote as cleanIdea } from '../public/checkin.js';
 import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
@@ -149,7 +151,7 @@ async function api(req, res, path) {
     const healthy = !dbReady || (!failing && !stale);
     return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count })) });   // error details stay in the ingest logs
   }
-  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals() });
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals(), tip: tipConfig(process.env, dbReady) });
   return json(req, res, 404, { error: 'not found' });
 }
 
@@ -252,7 +254,23 @@ async function proCheck(req, res) {
   if (limited(req, 'pro', 10, false)) return json(req, res, 429, { error: 'Too many wrong keys today. Try again tomorrow.' });
   const r = checkKey(process.env, b.key);
   if (!r.ok) limited(req, 'pro', 10);
-  return json(req, res, 200, r.ok ? { ok: true, until: r.until } : { ok: false, error: r.error });
+  return json(req, res, 200, r.ok ? { ok: true } : { ok: false, error: r.error });
+}
+
+// A feature idea sent with a tip: the idea and its reference, nothing else. Links, emails and phone
+// numbers are taken out, the same as check-in notes. Read in the ops logs, never shown in the app.
+async function idea(req, res) {
+  if (!tipConfig(process.env)) return json(req, res, 404, { error: 'not found' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  if (!dbReady) return json(req, res, 503, { error: 'Ideas can’t be saved right now.' });
+  let b;
+  try { b = await readJson(req, 2048); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  if (b.website) return json(req, res, 200, { ok: true });   // honeypot
+  const text = cleanIdea(b.idea, 500);
+  if (!ideaRefOk(b.ref) || !text) return json(req, res, 400, { error: 'Write your idea first.' });
+  if (limited(req, 'idea', 10)) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+  await addIdea(b.ref, text);
+  return json(req, res, 201, { ok: true });
 }
 
 // ------------------------------------------------------------------ link previews
@@ -304,6 +322,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
     if (req.method === 'POST' && path === '/api/pro/check') return await proCheck(req, res);
+    if (req.method === 'POST' && path === '/api/ideas') return await idea(req, res);
     if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).

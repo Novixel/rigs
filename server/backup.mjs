@@ -12,7 +12,7 @@ import { db, closeDb, migrate } from './db.mjs';
 
 // table -> its unique key (for "skip rows that are already there")
 export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'],
-  checkin_sites: ['id'], checkins: ['id'] };   // sites before their check-ins
+  checkin_sites: ['id'], checkins: ['id'], ideas: ['id'] };   // sites before their check-ins
 
 /** The backup as an object: { app, version, at, tables: { name: rows } }. */
 export async function makeBackup(p) {
@@ -45,7 +45,7 @@ async function main([cmd = 'save', file] = []) {
         on conflict (${keys.join(', ')}) do nothing`, vals);
       n += r.rowCount;
     }
-    if (t === 'suggestions' || t === 'checkin_sites' || t === 'checkins') await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
+    if (t === 'suggestions' || t === 'checkin_sites' || t === 'checkins' || t === 'ideas') await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
     console.log(`${t}: ${n} restored`);
   }
 }

@@ -126,6 +126,7 @@ try {
   const su = (body) => fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   check('server: sign-up needs the database', (await su(JSON.stringify({ email: 'a@b.ca' }))).status === 503);
   check('server: Pro and deals are off by default', cfg.pro === null && cfg.deals === null, JSON.stringify({ pro: cfg.pro, deals: cfg.deals }));
+  check('server: no tip link by default, and no ideas taken', cfg.tip === null && (await fetch(`${base}/api/ideas`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"ref":"idea-abcdef","idea":"x"}' })).status === 404);
   check('server: no Pro key checking while Pro is off', (await fetch(`${base}/api/pro/check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"key":"GTR-x"}' })).status === 404);
   check('server: sign-up takes JSON only', (await fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'a@b.ca' })).status === 415);
   check('server: sw.js and fresh.js served as JS', /javascript/.test((await fetch(`${base}/sw.js`)).headers.get('content-type')) && (await fetch(`${base}/fresh.js`)).ok);

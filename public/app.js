@@ -25,6 +25,7 @@ import {
   wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
 } from './layers.js';
 import { pickDeal } from './deals.js';
+import { newIdeaRef, tipLink } from './tip.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -282,8 +283,8 @@ async function loadData() {
       if (locked('roads') && layersOn.roads) setLayer('roads', false);
       recheckPro();
       // Re-draw only pages that show these settings (never a site being edited: it would lose the typing).
-      const shows = ['list', 'rig', 'signup', 'pro'].includes(state.view.type) || (state.view.type === 'site' && c.pro?.features?.length && !state.view.edit && !panel().contains(document.activeElement));
-      if ((c.ad || c.supporter?.on || c.pro || c.deals || state.view.type === 'signup' || state.view.type === 'pro') && shows && document.activeElement !== q) render();
+      const shows = ['list', 'rig', 'signup', 'pro', 'tip'].includes(state.view.type) || (state.view.type === 'site' && c.pro?.features?.length && !state.view.edit && !panel().contains(document.activeElement));
+      if ((c.ad || c.supporter?.on || c.pro || c.deals || c.tip || ['signup', 'pro', 'tip'].includes(state.view.type)) && shows && document.activeElement !== q) render();
     }).catch(() => { state.config = state.config || {}; if (state.view.type === 'signup') render(); });
   }
 }
@@ -494,6 +495,7 @@ function go(view, { push = true } = {}) {
         : view.type === 'sites' ? '/#sites'
           : view.type === 'signup' ? '/#signup'
             : view.type === 'pro' ? '/#pro'
+            : view.type === 'tip' ? '/#tip'
             : view.type === 'privacy' ? '/#privacy'
               : view.type === 'layers' ? '/#layers'
                 : view.type === 'drive' ? `/#drive=${encodeURIComponent(view.id)}`
@@ -526,6 +528,7 @@ function route() {
   if (h === 'sites') return go({ type: 'sites' }, { push: false });
   if (h === 'signup') return go({ type: 'signup' }, { push: false });
   if (h === 'pro') return go({ type: 'pro' }, { push: false });
+  if (h === 'tip') return go({ type: 'tip' }, { push: false });
   if (raw.startsWith('pro=')) {   // the link in a Pro key email: gotorig.ca/#pro=GTR-…
     history.replaceState(null, '', '#pro');
     return go({ type: 'pro', key: h.slice(4) }, { push: false });
@@ -574,6 +577,7 @@ function render() {
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
   if (v.type === 'pro') return renderPro(v);
+  if (v.type === 'tip') return renderTip(v);
   if (v.type === 'privacy') return renderPrivacy();
   if (v.type === 'layers') return renderLayers();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
@@ -617,7 +621,7 @@ function renderList() {
   html += '<ul class="list">' + hits.slice(0, shown).map(rigItem).join('') + '</ul>';
   if (hits.length > shown && shown < 150) html += `<div class="actions"><button class="btn wide" data-more>Show ${Math.min(hits.length, 150) - shown > LIST_STEP ? LIST_STEP + ' more' : 'all ' + Math.min(hits.length, 150)} (${hits.length} rigs)</button></div>`;
   else if (hits.length > 150) html += `<div class="empty">${hits.length - 150} more — refine your search</div>`;
-  if (supporter()?.on && !signedUp() && localStorage.getItem(BAR_KEY)) {
+  if (supporter()?.on && !signedUp() && !isPro() && localStorage.getItem(BAR_KEY)) {
     html += '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>';
   }
   html += footer({ card: true, ad: true, near: map.getZoom() >= 8 ? { lat: map.getCenter().lat, lon: map.getCenter().lng } : null });
@@ -1500,7 +1504,7 @@ const donateUrl = () => (/^https:\/\//i.test(supporter()?.donateUrl || '') ? sup
 function showSupporter() {
   const sp = supporter();
   let bar = $('#supporter');
-  const want = !!(sp?.on && !signedUp() && !localStorage.getItem(BAR_KEY));
+  const want = !!(sp?.on && !signedUp() && !isPro() && !localStorage.getItem(BAR_KEY));   // Pro: no bar either
   if (want && !bar) {
     bar = Object.assign(document.createElement('div'), { id: 'supporter', className: 'supporter' });
     bar.setAttribute('role', 'region');
@@ -1569,21 +1573,22 @@ function renderSignup() {
 }
 
 // ---------------------------------------------------------------- GoToRig Pro (off unless the server turns it on)
-// server/money.mjs: PRO_ENABLED shows the Pro page; PRO_FEATURES says which extras need Pro (none
-// by default, so turning Pro on takes nothing away). Rig search, LSD/NTS, Navigate and My sites are
-// always free. No accounts: a Pro key (emailed after paying) is checked once and kept on this phone.
+// server/money.mjs. Paid once, no subscription: Pro takes the ads off (the ad slot, deal spots and
+// the Railway card) and opens every extra listed in PRO_FEATURES (none by default, so turning Pro on
+// takes nothing away). Rig search, LSD/NTS, Navigate and My sites are always free. No accounts: a
+// Pro key (emailed after paying) is checked once and kept on this phone. Keys never run out.
 const PRO_KEY = 'gotorig-pro';
 const PRO_TAG = '<span class="pro-tag">Pro</span>';
 const PRO_EXTRAS = [
   ['offline', 'Save routes for offline: the map along your route, for when there’s no signal'],
   ['alerts', 'Rig-move alerts: know when a saved rig goes to a new well'],
   ['cards', 'Shared site cards: send a site, its route and notes to the crew'],
-  ['roads', 'Lease-road check: Alberta access roads on the map for the last mile'],
+  ['roads', 'Lease roads on the map for the last mile'],
 ];
 const proCfg = () => (state.config?.pro?.on ? state.config.pro : null);
 const proSaved = () => { try { return JSON.parse(localStorage.getItem(PRO_KEY) || 'null'); } catch { return null; } };
-const today = () => new Date().toISOString().slice(0, 10);
-const isPro = () => { const p = proSaved(); return !!(p?.key && p.until >= today()); };
+/** Paid for Pro on this phone? (Kept even if Pro is later switched off: it was paid for.) */
+const isPro = () => !!proSaved()?.key;
 /** Is this extra behind Pro right now (Pro on, the extra listed, and no key on this phone)? */
 const locked = (feature) => !!(proCfg()?.features?.includes(feature) && !isPro());
 async function checkPro(key) {
@@ -1592,38 +1597,39 @@ async function checkPro(key) {
   if (!r.ok) throw new Error(j.error || `server said ${r.status}`);
   return j;
 }
-// Once a week, when online, ask whether the key still works (it may have run out or been turned off).
+// Once a week, when online, ask whether the key still works (it may have been turned off after a refund).
 async function recheckPro() {
   const p = proSaved();
   if (!proCfg() || !p?.key || !navigator.onLine || Date.now() - (p.checked || 0) < 7 * 864e5) return;
   try {
     const j = await checkPro(p.key);
-    if (j.ok) localStorage.setItem(PRO_KEY, JSON.stringify({ ...p, until: j.until, checked: Date.now() }));
-    else { localStorage.removeItem(PRO_KEY); toast(`GoToRig Pro is off on this phone: ${j.error}`, 6000); render(); }
+    if (j.ok) localStorage.setItem(PRO_KEY, JSON.stringify({ key: p.key, checked: Date.now() }));
+    else if (/turned off|isn’t right/.test(j.error || '')) { localStorage.removeItem(PRO_KEY); toast(`GoToRig Pro is off on this phone: ${j.error}`, 6000); render(); }
   } catch { /* no signal or server busy: try again next time */ }
 }
 function renderPro(v) {
   const pro = proCfg();
   if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
   if (!pro) return go({ type: 'list' }, { push: false });
-  const saved = proSaved(), has = isPro();
+  const has = isPro();
   const extras = PRO_EXTRAS.filter(([k]) => pro.features.includes(k));
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
     <h2>GoToRig Pro</h2>
-    <p class="price"><b>$${esc(pro.month)}</b> a month or <b>$${esc(pro.year)}</b> a year <small>(CAD)</small></p>
-    <p class="lead">Free, always: rig search, LSD and NTS lookup, Navigate and My sites. No account, no ad tracking.</p>
-    ${extras.length ? `<h3>Pro adds</h3><ul class="prolist">${extras.map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>`
-      : '<p class="lead">Pro keeps GoToRig going. Everything in the app stays open to everyone for now.</p>'}
-    ${has ? `<div class="note good">✓ GoToRig Pro is on for this phone until ${esc(saved.until)}. Thank you!</div>
+    <p class="price"><b>$${esc(pro.price)}</b> once <small>(CAD) · no subscription</small></p>
+    <p class="lead">Pay once and GoToRig has no ads${extras.length ? ', with every feature open' : ''}. Free, always: rig search, LSD and NTS lookup, Navigate and My sites. No account, no ad tracking.</p>
+    ${extras.length ? `<h3>Pro also opens</h3><ul class="prolist">${extras.map(([, t]) => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+    ${has ? `<div class="note good">✓ GoToRig Pro is on for this phone. Thank you!</div>
+        <p class="hint">Keep your key email: the same key turns Pro on for a new phone.</p>
         <div class="actions"><button class="btn" data-pro-forget>Remove the key from this phone</button></div>`
-      : `${pro.checkout ? `<a class="btn primary wide" href="${esc(pro.checkout)}" target="_blank" rel="noopener">Get Pro</a>
-        <p class="hint">Payment is on our payment provider’s page. We email you a Pro key to enter below.</p>`
+      : `${pro.checkout ? `<a class="btn primary wide" href="${esc(pro.checkout)}" target="_blank" rel="noopener">Get Pro for $${esc(pro.price)}</a>
+        <p class="hint">Payment is on our payment provider’s page. We email you a Pro key to enter below. It never runs out.</p>`
         : `<div class="note">Pro isn’t for sale yet.${supporter()?.on ? ' Get launch news and you’ll hear when it is.' : ''}</div>
         ${supporter()?.on && !signedUp() ? '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>' : ''}`}
       ${pro.keys ? `<form class="signup" data-pro-form novalidate>
         <label class="field">Have a Pro key?<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="GTR-…" value="${esc(v.key || '')}"></label>
         <button class="btn wide" type="submit">Use this key</button></form>` : ''}`}
+    ${tipCfg() ? '<p class="tiplink"><a href="/#tip" data-tip-open>Leave a tip</a></p>' : ''}
     ${footer()}
   </div>`;
   on('[data-back]', 'click', goBack);
@@ -1639,9 +1645,10 @@ function renderPro(v) {
     try {
       const j = await checkPro(key);
       if (!j.ok) throw new Error(j.error);
-      localStorage.setItem(PRO_KEY, JSON.stringify({ key, until: j.until, checked: Date.now() }));
+      localStorage.setItem(PRO_KEY, JSON.stringify({ key, checked: Date.now() }));
       toast('GoToRig Pro is on. Thank you!', 4000);
       v.key = '';
+      showSupporter();
       render();
     } catch (err) {
       toast(navigator.onLine ? err.message : 'No signal. Try again when you have some.', 5000);
@@ -1651,6 +1658,50 @@ function renderPro(v) {
   form.addEventListener('submit', (e) => { e.preventDefault(); use(); });
   if (v.key && !has) use();   // opened from the link in the key email
 }
+
+// ---------------------------------------------------------------- tips (only while TIP_URL is set)
+// Kept out of the way on purpose: no bar, no prompt, no reminder. Only a small "Leave a tip" link at
+// the bottom of the Pro page and in the footer's fine print, and gotorig.ca/#tip. Any amount, on the
+// payment page; the box is optional. The idea comes to GoToRig with a reference that also goes on the
+// tip link, so the two can be matched up. Nothing else about the tip comes here.
+const tipCfg = () => (/^https:\/\//i.test(state.config?.tip?.url || '') ? state.config.tip : null);
+function renderTip(v) {
+  const tip = tipCfg();
+  if (state.server && state.config === undefined) { panel().innerHTML = '<div class="card"><div class="empty">Loading…</div></div>'; return; }
+  if (!tip) return go({ type: 'list' }, { push: false });
+  v.ref = v.ref || newIdeaRef();
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Back</button>
+    <h2>Leave a tip</h2>
+    <p class="lead">Any amount, from $1. It goes to keeping GoToRig running and to building what crews ask for.</p>
+    ${tip.ideas ? `<label class="field">Something you’d like GoToRig to do? (optional)
+      <textarea name="idea" maxlength="500" rows="3" placeholder="e.g. show camp locations">${esc(v.idea || '')}</textarea></label>
+      <p class="hint">Only GoToRig reads it. Please leave out your email and phone number: they’re taken out.</p>` : ''}
+    <a class="btn primary wide" href="${esc(tipLink(tip.url, v.ref))}" target="_blank" rel="noopener" data-tip-go>Tip GoToRig</a>
+    <p class="hint">You pick the amount on our payment provider’s page.</p>
+    ${footer()}
+  </div>`;
+  panel().scrollTop = 0;
+  on('[data-back]', 'click', goBack);
+  const box = panel().querySelector('[name=idea]');
+  box?.addEventListener('input', () => { v.idea = box.value; });
+  on('[data-tip-go]', 'click', () => {
+    const idea = box?.value.trim();
+    if (!idea) return;
+    // Not waited on, so the payment page opens straight away; keepalive lets it finish if the page changes.
+    fetch('api/ideas', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ref: v.ref, idea }) })
+      .then((r) => { if (r.ok) toast('Thanks! Your idea is in.', 3000); }).catch(() => {});
+    v.idea = ''; v.ref = newIdeaRef();   // a fresh reference for another tip
+    box.value = '';
+  });
+}
+// The tip links (Pro page, footer fine print).
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[data-tip-open]');
+  if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault(); hideKeyboard(); go({ type: 'tip' });
+});
+
 // Footer "GoToRig Pro" link and locked buttons, on every page.
 panel().addEventListener('click', (e) => { if (e.target.closest('[data-pro-open]')) go({ type: 'pro' }); });
 
@@ -1684,7 +1735,11 @@ function renderPrivacy() {
       If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
       you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
       when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      If you leave a tip with an idea: the idea and a reference number that is also on the tip, so the two can be matched.
       GoToRig doesn’t store IP addresses.</p>
+    <h3>Paying</h3>
+    <p>GoToRig Pro and tips are paid on the payment provider’s page, not in GoToRig. GoToRig never sees your card.
+      A Pro key is kept on your phone and checked with GoToRig about once a week; nothing about who you are is in it.</p>
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
@@ -1730,10 +1785,11 @@ function adSlot() {
 function footer({ card = false, ad = false, near = null } = {}) {
   const m = state.meta;
   const pro = proCfg() ? `<button class="link prolink" data-pro-open>${isPro() ? '✓ GoToRig Pro' : 'GoToRig Pro'}</button> · ` : '';
-  return `${ad ? dealSlot(near) || adSlot() : ''}${card ? hostCard() : ''}<div class="foot">${pro}<b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
+  const free = !isPro();   // Pro (paid once) has no ads: no ad slot, deal spot or Railway card
+  return `${ad && free ? dealSlot(near) || adSlot() : ''}${card && free ? hostCard() : ''}<div class="foot">${pro}<b>GoToRig</b> · free, no account, no ad tracking. <a href="/#privacy" data-privacy>Privacy</a>. Data: ${m ? esc(m.sources.AB) + '; ' + esc(m.sources.BC) : 'public regulator reports'}.
     Rig positions come from the regulators' spud and activity reports, not GPS, and can lag by a day or more.
     Lease roads may not be in Google Maps. Always confirm with your site supervisor.
-    <span class="by">Made by <a href="https://novixel.ca/" rel="author">Novixel Labs</a> in Dawson Creek, BC.</span></div>`;
+    <span class="by">Made by <a href="https://novixel.ca/" rel="author">Novixel Labs</a> in Dawson Creek, BC.${tipCfg() ? ' <a href="/#tip" data-tip-open>Tip</a>.' : ''}</span></div>`;
 }
 
 // ================================================================== map tap → what LSD is this? (or set a route point)

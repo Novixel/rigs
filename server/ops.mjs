@@ -8,30 +8,35 @@
 //   3. deletes the launch-news sign-ups listed in OPS_FORGET ("a@b.ca, c@d.ca"), for anyone who
 //      asks to be removed, and prints how many sign-ups there are;
 //   4. takes down the check-in notes listed in OPS_HIDE_NOTES ("12, 15") and prints the latest notes;
-//   5. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
+//   5. makes GoToRig Pro keys when OPS_PRO_ISSUE says how many ("1"), printed in the logs to email to
+//      whoever paid. Keys never run out (Pro is paid once). Needs PRO_SECRET, the same as the web service's;
+//   6. prints the latest feature ideas sent with tips, with the reference that is on the tip;
+//   7. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
 //      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv.
 // Run it now from the dashboard (ops → Run now) or with Railway's run-cron.
-import { db, closeDb, migrate } from './db.mjs';
+import { db, closeDb, migrate, recentIdeas } from './db.mjs';
 import { parseActions, listSuggestions, decide, show } from './review.mjs';
 import { makeBackup, backupSummary } from './backup.mjs';
 import { bucketFromEnv, putObject } from './s3.mjs';
 import { emailList } from './supporter.mjs';
 import { recentNotes, hideNotes } from './checkins.mjs';
-import { issueKey, parseLength } from './money.mjs';
+import { issueKey, keyCount } from './money.mjs';
 
-/** Pro keys for OPS_PRO_ISSUE: one per comma-separated length. Lines to print. */
-export function issueKeys(env = process.env, now = Date.now()) {
-  const asks = String(env.OPS_PRO_ISSUE || '').split(',').map((x) => x.trim()).filter(Boolean);
-  if (!asks.length) return [];
+/** Pro keys for OPS_PRO_ISSUE (how many, e.g. "1"). Lines to print. */
+export function issueKeys(env = process.env) {
+  const ask = String(env.OPS_PRO_ISSUE || '').trim();
+  if (!ask) return [];
   if (String(env.PRO_SECRET || '').length < 16) return ['Pro keys NOT made: set PRO_SECRET (16+ characters, the same as the web service).'];
-  const out = asks.map((ask) => {
-    const days = parseLength(ask);
-    if (!days) return `Pro key NOT made for "${ask}": write it like "12 months", "1 year" or "30 days".`;
-    const k = issueKey(env.PRO_SECRET, days, now);
-    return `Pro key (${ask}, works until ${k.until}, id ${k.id}): ${k.key}`;
-  });
+  const n = keyCount(ask);
+  if (!n) return [`Pro keys NOT made for "${ask}": write how many, from 1 to 20 (usually 1).`];
+  const out = Array.from({ length: n }, () => { const k = issueKey(env.PRO_SECRET); return `Pro key (id ${k.id}): ${k.key}   link: https://gotorig.ca/#pro=${k.key}`; });
   return [...out, 'Clear OPS_PRO_ISSUE now, or the next run makes new keys. To stop a key working, add its id to PRO_REVOKED on the web service.'];
 }
+
+/** The ideas sent with tips, for the logs. */
+export const ideaLines = (rows) => (rows.length
+  ? `Feature ideas sent with tips (newest first; the reference is on the tip as client_reference_id):\n${rows.map((r) => `#${String(r.id).padEnd(5)} ${r.created_at.toISOString().slice(0, 16).replace('T', ' ')} ${r.ref}  ${r.idea}`).join('\n')}`
+  : 'Feature ideas: none.');
 
 /** The sign-up list as CSV (email,signed_up). */
 export const signupsCsv = (rows) => 'email,signed_up\n' + rows.map((r) => `${r.email},${new Date(r.created_at).toISOString()}`).join('\n') + (rows.length ? '\n' : '');
@@ -58,6 +63,7 @@ async function main() {
   console.log(`Launch-news sign-ups: ${signups.length}`);
 
   for (const line of issueKeys()) console.log(line);
+  console.log(ideaLines(await recentIdeas(30)));
   const hide = String(process.env.OPS_HIDE_NOTES || '').split(/[\s,;]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0);
   if (hide.length) console.log(`Took down ${await hideNotes(hide)} check-in note(s). Clear OPS_HIDE_NOTES now.`);
   const notes = await recentNotes(30);

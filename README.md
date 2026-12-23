@@ -224,33 +224,48 @@ nothing, and it hides while the keyboard is up. Closing it is remembered on that
 - Sign-ups are limited to 6 a day per connection (counted in memory with a salted hash, never stored) and use the same
   bot check as corrections when Turnstile is set up.
 
-### GoToRig Pro and local deal spots (both off)
+### GoToRig Pro, tips and local deal spots (all off)
 
 The two money ideas from the rig-app comparison are built in but **off**. Rig search, LSD/NTS lookup, Navigate and
 My sites stay free whatever is set (`server/money.mjs`, `public/deals.js`). Nothing takes payments, and nothing tracks.
 
-**GoToRig Pro** ($4.99 a month or $39.99 a year). Web service variables:
+**GoToRig Pro** is paid once, with no subscription. It takes the ads off (the ad slot, deal spots and the Railway card,
+plus the launch-news bar) and opens every extra listed in `PRO_FEATURES`. Web service variables:
 
 | Variable | What it does |
 | --- | --- |
 | `PRO_ENABLED=on` | Shows the Pro page (`gotorig.ca/#pro`) and a small "GoToRig Pro" link in the footer |
-| `PRO_PRICE_MONTH`, `PRO_PRICE_YEAR` | Prices shown, CAD (defaults 4.99 and 39.99) |
-| `PRO_CHECKOUT_URL` | The "Get Pro" button, e.g. a Stripe Payment Link. Unset: the page says Pro isn't for sale yet |
+| `PRO_PRICE` | The one-time price shown, CAD. **14.99 when unset: a placeholder, no price has been decided** |
+| `PRO_CHECKOUT_URL` | The "Get Pro" button, e.g. a Stripe Payment Link (one-time price). Unset: the page says Pro isn't for sale yet |
 | `PRO_FEATURES` | Which extras need Pro: any of `offline,alerts,cards,roads`. **Empty by default, so turning Pro on takes nothing away** |
 | `PRO_SECRET` | Signs Pro keys (16+ characters). The ops service needs the same value |
-| `PRO_REVOKED` | Key ids to stop accepting |
+| `PRO_REVOKED` | Key ids to stop accepting (after a refund, or a key posted online) |
 
 The extras: `offline` (save a route's map for no signal), `alerts` (rig-move alerts), `cards` (sending a site card;
-opening one someone sent stays free), `roads` (the "Lease rds" layer; the route follower still uses Alberta roads for
+opening one someone sent stays free), `roads` (the Lease roads map layer; the route follower still uses the roads for
 everyone). A locked extra shows a small "Pro" tag that opens the Pro page. It's never a pop-up.
 
 There are no accounts. Someone pays through the checkout link, and you send them a Pro key:
-1. Set ops' `OPS_PRO_ISSUE` to the length, e.g. `12 months` (or `1 year, 30 days` for two keys), then ops → Run now.
-2. Copy the key from ops' logs (`GTR-…`), and clear `OPS_PRO_ISSUE`.
-3. Email it, ideally as a link: `https://gotorig.ca/#pro=GTR-…` turns Pro on with one tap.
+1. Set ops' `OPS_PRO_ISSUE=1` (how many keys), then ops → Run now.
+2. Copy the key and its link from ops' logs (`GTR-…`), and clear `OPS_PRO_ISSUE`.
+3. Email the link: `https://gotorig.ca/#pro=GTR-…` turns Pro on with one tap.
 
-The phone checks the key once (`POST /api/pro/check`), remembers it, and checks again about once a week when online.
+Keys never run out, and the same key works on a new phone. The phone checks the key once (`POST /api/pro/check`),
+remembers it, and checks again about once a week when online, so a key added to `PRO_REVOKED` stops working.
 Only wrong keys count toward a limit of 10 a day per connection, so a camp sharing one connection isn't locked out.
+A phone that has paid keeps Pro even if `PRO_ENABLED` is later turned off.
+
+**Tips** (any amount, with an optional feature idea). Deliberately hard to find: no bar, prompt or reminder, only a
+small "Leave a tip" link at the bottom of the Pro page, a "Tip" link in the footer's fine print, and `gotorig.ca/#tip`.
+
+- `TIP_URL` (web service): the tip link, e.g. a Stripe Payment Link set to "customers choose what to pay" with a
+  $1 minimum. Unset: no tip links anywhere.
+- The tip page has an optional box, "Something you'd like GoToRig to do?" (500 characters; links, emails and phone
+  numbers are taken out). Tapping "Tip GoToRig" sends the idea (`POST /api/ideas`, 10 a day per connection) and opens
+  the tip link. The idea is stored with a reference like `idea-k3x9q2ab`, which also goes on a Stripe link as
+  `client_reference_id`, so a tip and its idea can be matched in Stripe. An idea is saved even if the tip isn't finished.
+- Ideas are never shown in the app. The ops job prints the latest 30 in its logs, and they're in the daily backup.
+- `DONATE_URL` (the launch bar's ♥ Donate button) is separate and much more visible. Leave it unset to keep tipping quiet.
 
 **Local deal spots** ($49 to $99 per area per month, sold by hand). Web service variables:
 
