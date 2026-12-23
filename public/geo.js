@@ -228,6 +228,30 @@ export function dlsGeometry(l) {
   return { ring, lat, lon, exact: t.exact };
 }
 
+/**
+ * Where a numbered grid road runs, as lines [[lat, lon], …], one piece per township it crosses:
+ * Township Road 342 is 2 miles north of township 34's south edge; Range Road 195 is 5 miles west of
+ * range 19's east edge (the survey's road allowances). Every meridian (W4, W5, W6) is included, since
+ * the numbers repeat; the caller keeps the piece that meets its road. "A" roads (off the grid) → [].
+ */
+export function gridRoadLines(kind, number) {
+  if (!TWP) throw new Error('Township table not loaded');
+  const m = /^(\d{2,3})$/.exec(String(number));
+  if (!m) return [];
+  const main = Math.floor(+m[1] / 10), k = +m[1] % 10;
+  if (k > 6) return [];
+  const out = [];
+  for (const [key, c] of TWP) {
+    const [, twp, rge] = key.split('-').map(Number);
+    let a, b;
+    if (/^town/i.test(kind) && twp === main) { a = quadPoint(c, 0, k / 6); b = quadPoint(c, 1, k / 6); }
+    else if (/^range/i.test(kind) && rge === main) { a = quadPoint(c, k / 6, 0); b = quadPoint(c, k / 6, 1); }
+    else continue;
+    out.push([[a[1], a[0]], [b[1], b[0]]]);
+  }
+  return out;
+}
+
 /** Point → DLS LSD (Alberta, and BC Peace River Block by extrapolation). */
 export function latLonToDLS(lat, lon) {
   if (!TWP || lat < 48.99 || lat > 60.05 || lon > -109.9) return null;

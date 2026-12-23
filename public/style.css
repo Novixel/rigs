@@ -304,6 +304,12 @@ body.kb-open.has-bar #map { top: 0; }
 .swatch.stay { background: #e0428a; }
 .swatch.stop { background: #b45309; border-radius: 3px; }
 .swatch.fac { background: #0d9488; border-radius: 2px; }
+.swatch.bans { background: #dc2626; border-radius: 2px; height: 6px; margin-top: 8px; }
+.banlist .kitem, .banlist li { margin: 6px 0; }
+.ban-pct { display: inline-block; min-width: 38px; font-weight: 700; color: #fca5a5; }
+.ban-pct.p90 { color: #fcd34d; } .ban-pct.p50 { color: #f87171; }
+.banlist .muted, .bansrc { color: var(--muted); font-size: 12px; }
+.ban-focus { outline: 2px solid #ff7a1a; border-radius: 6px; }
 .swatch.grid { border-radius: 2px; background: transparent; border: 2px solid #c9a227; }
 .swatch.roads { border-radius: 2px; height: 4px; width: 16px; margin-top: 9px; border: 0; background: #e8862a; box-shadow: none; }
 .kicker .swatch { width: 11px; height: 11px; margin: 0 6px 0 0; vertical-align: -1px; }

@@ -9,11 +9,11 @@
 // Fuel, pullouts and places to stay: OpenStreetMap (+ BC's rest areas), from GoToRig's server,
 // one map square at a time (server/places.mjs).
 
-export const LAYERS = ['grid', 'roads', 'wells', 'fac', 'fuel', 'stop', 'stay'];
-export const DEFAULT_LAYERS = { grid: true, roads: false, wells: false, fac: false, fuel: false, stop: false, stay: false };
+export const LAYERS = ['grid', 'roads', 'bans', 'wells', 'fac', 'fuel', 'stop', 'stay'];
+export const DEFAULT_LAYERS = { grid: true, roads: false, bans: false, wells: false, fac: false, fuel: false, stop: false, stay: false };
 export const LAYERS_KEY = 'gotorig-layers';
 /** From this zoom in, each layer draws (further out it would be a smear, or the service draws nothing). */
-export const MIN_ZOOM = { grid: 9, roads: 10, wells: 11, fac: 12, fuel: 9, stop: 9, stay: 9 };
+export const MIN_ZOOM = { grid: 9, roads: 10, bans: 5, wells: 11, fac: 12, fuel: 9, stop: 9, stay: 9 };
 /** Where each province's services have anything: no map pictures are asked for outside. [[s, w], [n, e]] */
 export const AB_BOUNDS = [[48.9, -120.1], [60.1, -109.9]], BC_BOUNDS = [[48.2, -139.1], [60.1, -114.0]];
 /** The Alberta / BC border, roughly: 120°W north of 53.8°N, then along the Rockies to 114.06°W at 49°N. */

@@ -9,6 +9,7 @@ import { buildRigData } from '../scripts/build-data.mjs';
 import { db, migrate, kvStore, saveRun, closeDb } from './db.mjs';
 import { refreshPlaces } from './places.mjs';
 import { refreshNewWells } from './newwells.mjs';
+import { refreshRoadBans } from './roadbans.mjs';
 
 const LOCK = 7_461_001;   // pg advisory lock id: one ingest at a time across services
 
@@ -34,6 +35,8 @@ export async function runIngest({ days = 60 } = {}) {
     // Fuel and places to stay (map layers): weekly, and never a reason for the rig update to fail.
     try { await refreshPlaces(kvStore, { log }); } catch (e) { log('places not refreshed: ' + e.message); }
     try { await refreshNewWells(kvStore, { log }); } catch (e) { log('drilled-not-completed wells not refreshed: ' + e.message); }
+    // Road bans (Alberta's list and BC's notices): every run, and never a reason for the rig update to fail.
+    try { await refreshRoadBans(kvStore, { log }); } catch (e) { log('road bans not refreshed: ' + e.message); }
     return { ok: true, rigs: data.rigs.length };
   } catch (e) {
     log('failed: ' + e.message);

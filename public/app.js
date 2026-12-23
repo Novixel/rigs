@@ -26,6 +26,7 @@ import {
   wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
 } from './layers.js';
 import { pickDeal } from './deals.js';
+import { routeBans, highwaysIn } from './bans.js';
 import { newIdeaRef, tipLink } from './tip.js';
 
 /* global L */
@@ -125,7 +126,7 @@ $('#layers-open').addEventListener('click', () => (state.view.type === 'layers' 
 // fuel and places to stay (OpenStreetMap, from GoToRig's server by map square). Chosen in "Map
 // layers" (the Layers button), remembered on this phone.
 const layersOn = loadLayers(localStorage);
-const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
+const NAMES = { grid: 'The township grid', roads: 'Lease roads', bans: 'Road bans', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
 const POI_LAYERS = ['stay', 'stop', 'fuel'];   // drawn in this order (fuel on top)
 const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
 const poiLayer = L.layerGroup().addTo(map);
@@ -137,10 +138,34 @@ function setLayer(k, on, { tell = false } = {}) {
   saveLayers(localStorage, layersOn);
   const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
   if (tile) on ? tile.addTo(map) : map.removeLayer(tile);
+  if (k === 'bans') { if (on) { bansLayer.addTo(map); loadBans().then(drawBans); } else map.removeLayer(bansLayer); }
   if (k === 'grid') grid.bringToFront?.();
   if (POI_LAYERS.includes(k) || k === 'wells') drawPois();
   $('#layers-open').classList.toggle('on', LAYERS.some((x) => x !== 'grid' && layersOn[x]));
   if (tell && on && map.getZoom() < MIN_ZOOM[k]) toast(`${NAMES[k]} show from closer in. Zoom in on an area.`, 3000);
+}
+// Road bans: the provinces' lists, from GoToRig's server (server/roadbans.mjs), 30 minutes at a time.
+// Alberta's highway bans that could be placed are lines on the map; tap one for the list.
+const bansLayer = L.layerGroup();
+let bansAt = 0, bansLoading = null;
+function loadBans() {
+  if (!state.server) return Promise.resolve(state.bans || null);
+  if (state.bans && Date.now() - bansAt < 30 * 60e3) return Promise.resolve(state.bans);
+  bansLoading ??= fetch('api/bans').then((r) => (r.ok ? r.json() : null)).then((b) => {
+    if (b && (b.ab || b.bc)) { state.bans = b; bansAt = Date.now(); }
+    return state.bans || null;
+  }).catch(() => state.bans || null).finally(() => { bansLoading = null; });
+  return bansLoading;
+}
+const banColor = (pct) => (pct <= 50 ? '#991b1b' : pct <= 75 ? '#dc2626' : '#f59e0b');
+function drawBans() {
+  bansLayer.clearLayers();
+  (state.bans?.ab?.rows || []).forEach((r, i) => {
+    if (!r.line) return;
+    L.polyline(r.line, { color: '#fff', weight: 9, opacity: 0.6, interactive: false }).addTo(bansLayer);
+    L.polyline(r.line, { color: banColor(r.pct), weight: 5, opacity: 0.95 })
+      .on('click', (e) => { L.DomEvent.stop(e); go({ type: 'bans', row: i }); }).addTo(bansLayer);
+  });
 }
 function fetchCell(layer, key) {
   const have = poiCells[layer].get(key);
@@ -590,6 +615,7 @@ function render() {
   if (v.type === 'tip') return renderTip(v);
   if (v.type === 'privacy') return renderPrivacy();
   if (v.type === 'layers') return renderLayers();
+  if (v.type === 'bans') return renderBans(v);
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -882,6 +908,7 @@ const LAYER_INFO = {
   grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
   roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
   wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  bans: ['Road bans', 'Alberta’s highway road bans as lines (amber 90%, red 75%, dark red 50% axle weight; tap one), plus the full list with BC’s seasonal load restrictions. County and municipal bans aren’t included yet.', 'Government of Alberta Road Ban List · BC Ministry of Transportation and Transit'],
   fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
   fuel: ['Fuel stops', 'Gas stations and truck stops. UFA, Co-op and cardlocks are the bigger dark dots. Tap one for diesel, DEF, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
   stop: ['Pullouts and rest stops', 'Rest areas, highway service stops, pullouts, brake checks and chain-up areas. BC rest areas show toilets, room for big trucks and season.', 'OpenStreetMap · BC Ministry of Transportation (OGL-BC)'],
@@ -899,12 +926,82 @@ function renderLayers() {
       <span class="swatch ${k}" aria-hidden="true"></span>
       <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
   }).join('')}</ul>
+    <div class="actions"><button class="btn small" data-bans>🚧 Road ban list</button></div>
     <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
       fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
     ${footer()}
   </div>`;
   on('[data-back]', 'click', goBack);
   on('[data-layer]', 'change', (el) => setLayer(el.dataset.layer, el.checked, { tell: true }));
+  on('[data-bans]', 'click', () => go({ type: 'bans' }));
+}
+
+// ---------------------------------------------------------------- Road bans list
+const longDate = (iso) => (iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', { year: 'numeric', month: 'short', day: 'numeric' }) : '');
+const banRoad = (r) => (/^\d{1,3}[A-Z]?$/.test(r.road) ? `Hwy ${r.road}` : r.road);
+const AB_SECTION = { highway: 'Provincial highways', access: 'Access roads from highways', reserve: 'Roads on First Nations reserves', metis: 'Métis settlements', district: 'Improvement districts' };
+function renderBans(v) {
+  const el = panel();
+  const b = state.bans;
+  if (!b) {
+    el.innerHTML = `<div class="card"><button class="back" data-back>‹ Map layers</button><h2>Road bans</h2><div class="note">${state.server ? 'Loading the provinces’ lists…' : 'Road bans need GoToRig’s server (gotorig.ca).'}</div></div>`;
+    on('[data-back]', 'click', goBack);
+    if (state.server) loadBans().then((x) => { if (x && state.view === v) render(); else if (!x && state.view === v) el.querySelector('.note').textContent = 'The road ban lists aren’t loaded yet. Try again later.'; });
+    return;
+  }
+  const ab = b.ab, bc = b.bc;
+  const groups = {};
+  (ab?.rows || []).forEach((r, i) => { (groups[r.section] ||= []).push([r, i]); });
+  const bcOn = (bc?.areas || []).filter((a) => a.lines?.some((l) => l.pct != null));
+  const bcOff = (bc?.areas || []).length - bcOn.length;
+  el.innerHTML = `<div class="card banlist">
+    <button class="back" data-back>‹ Back</button>
+    <h2>Road bans</h2>
+    <p class="hint">From the provinces’ own lists, as published. Check the source before you haul: bans change with short notice, and county and municipal bans aren’t here yet.</p>
+    ${ab ? `<h3>Alberta</h3>
+      <div class="bansrc">Road Ban List ${esc(ab.list)} · effective ${esc(longDate(ab.effective))} · list dated ${esc(longDate(ab.created))}${ab.stale ? ' · <b>couldn’t check for a newer list</b>' : ''} ·
+        <a href="${esc(ab.pdf || ab.source)}" target="_blank" rel="noopener">source</a> (Government of Alberta, “for information purposes only”)</div>
+      ${Object.entries(groups).map(([sec, rows]) => `<h4>${esc(AB_SECTION[sec] || sec)}</h4><ul class="list">${rows.map(([r, i]) => `<li class="${v.row === i ? 'ban-focus' : ''}" data-banrow="${i}">
+        <span class="ban-pct p${r.pct}">${r.pct}%</span> <b>${esc(banRoad(r))}</b> ${esc(r.desc)}
+        <div class="muted">${r.line ? `<a href="#" data-banmap="${i}">on the map</a> · about ${r.km} km` : 'not placed on the map'}</div></li>`).join('')}</ul>`).join('')}
+      ${ab.lifted?.length ? `<div class="muted">Lifted on this list: ${ab.lifted.map((r) => esc(`${banRoad(r)} ${r.desc}`)).join('; ')}</div>` : ''}
+      ${ab.note ? `<div class="muted">${esc(ab.note)}</div>` : ''}
+      <div class="muted">Percent is the axle weight allowed. Every other provincial highway: 100%.</div>` : ''}
+    ${bc ? `<h3>British Columbia</h3>
+      <div class="bansrc">Seasonal load restrictions by service area · checked ${esc(ago(bc.fetchedAt))}${bc.stale ? ' · <b>couldn’t check for newer notices</b>' : ''} · <a href="${esc(bc.source)}" target="_blank" rel="noopener">source</a> (BC Ministry of Transportation and Transit)</div>
+      ${bcOn.length ? `<ul class="list">${bcOn.map((a) => `<li><b>${esc(a.area)}</b> <span class="muted">· ${a.status === 'year-round' ? 'year-round restrictions' : 'effective ' + esc(longDate(a.effective))} · <a href="${esc(a.source)}" target="_blank" rel="noopener">notice</a></span>
+        <ul>${a.lines.filter((l) => l.pct != null).map((l) => `<li><span class="ban-pct p${l.pct}">${l.pct}%</span> ${esc(l.text)}</li>`).join('')}</ul></li>`).join('')}</ul>` : '<div class="sub">No load restrictions posted.</div>'}
+      ${bcOff ? `<div class="muted">${bcOff} other service areas: no restrictions posted (rescinded, or none this season).</div>` : ''}` : ''}
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', goBack);
+  on('[data-banmap]', 'click', (a, e) => {
+    e.preventDefault();
+    const r = ab.rows[+a.dataset.banmap];
+    if (!layersOn.bans) setLayer('bans', true);
+    fitPoints(r.line, 13);
+    L.polyline(r.line, { color: '#ff7a1a', weight: 8, opacity: 0.9, interactive: false }).addTo(focusLayer);
+  });
+  if (v.row != null) {
+    const li = el.querySelector(`[data-banrow="${v.row}"]`);
+    li?.scrollIntoView({ block: 'center' });
+    const r = ab?.rows[v.row];
+    if (r?.line) L.polyline(r.line, { color: '#ff7a1a', weight: 8, opacity: 0.9, interactive: false }).addTo(focusLayer);
+  }
+}
+/** Bans a saved site's route meets: by the highways its steps name, and by its pins and recorded drive passing a ban. */
+function routeBanNote(s) {
+  if (!state.bans) { if (state.server) loadBans().then((b) => { if (b && state.view.type === 'site') render(); }); return ''; }
+  const text = [s.route.start, ...s.route.steps.map((x) => x.text)].join('\n');
+  const pts = [...s.route.steps.filter((x) => x.lat != null).map((x) => [x.lat, x.lon]), ...trackLines(s.track).flat()];
+  if (!highwaysIn(text).length && pts.length < 2) return '';
+  const { ab, bc } = routeBans(text, pts, state.bans);
+  if (!ab.length && !bc.length) return '';
+  const a = state.bans.ab;
+  return `<div class="note moved">🚧 Road bans that may be on this route:
+    ${ab.map((r) => `<div>${r.pct}% axle weight · ${esc(banRoad(r))}: ${esc(r.desc)}</div>`).join('')}
+    ${bc.map((l) => `<div>${l.pct}% · ${esc(l.area)}: ${esc(l.text)}</div>`).join('')}
+    <div class="bansrc">${ab.length ? `Alberta Road Ban List ${esc(a.list)}, effective ${esc(longDate(a.effective))}. ` : ''}${bc.length ? 'BC service area notices. ' : ''}<a href="#" data-bans>See the list and sources</a></div></div>`;
 }
 
 // ---------------------------------------------------------------- My sites list
@@ -1043,6 +1140,7 @@ function renderSite(s, v) {
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
     ${checkSlot(s, 400, { rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name })}
+    ${routeBanNote(s)}
     ${!shared && drive.rec?.siteId === s.id ? '<div class="note rec">● Recording your drive to this site. Open the Lease road view to stop and save it.</div>' : ''}
     ${s.track ? `<div class="note">${shared ? 'Includes a drive recorded to this site' : 'Recorded drive'}: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''}. It's the blue line on the map.</div>` : ''}
     ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
@@ -1068,6 +1166,7 @@ function renderSite(s, v) {
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
   on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
   on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
+  on('[data-bans]', 'click', (a2, e) => { e.preventDefault(); go({ type: 'bans' }); });
   on('[data-drive]', 'click', () => go({ type: 'drive', id: s.id }));
   on('[data-moved-ok]', 'click', () => { Object.assign(s, rigStamp(moved.rig), { movedSeen: moved.rig.date }); touch(s); render(); });
   on('[data-offline]', 'click', (b) => offlineRoute(s, b));

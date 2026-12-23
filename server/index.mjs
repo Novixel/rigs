@@ -5,6 +5,8 @@
 //   GET /api/places/<fuel|stop|stay|new>/<lat>/<lon>   fuel, pullouts, places to stay or drilled-not-completed
 //                      wells (server/newwells.mjs) in one map square
 //                      (server/places.mjs), for the map layers
+//   GET /api/bans      road bans: Alberta's Road Ban List (rows, many with a map line) and BC's seasonal load
+//                      restriction notices by service area, each with its source and date (server/roadbans.mjs)
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals, tip } (ads, Pro, deals and tips are null while off)
@@ -51,6 +53,7 @@ const SQUEEZE = /^(text\/|application\/(json|manifest|xml)|image\/svg)/;
 const BASE_HEADERS = SECURITY_HEADERS;   // nosniff, CSP, HSTS, no framing (server/web.mjs)
 
 let dbReady = false;
+let bansCache = {};   // { at, body }: the road bans from the kv table, 10 minutes at a time
 
 // ------------------------------------------------------------------ responses
 function send(req, res, status, body, type, headers = {}) {
@@ -139,6 +142,15 @@ async function api(req, res, path) {
     return send(req, res, 200, checkinCache.body, TYPES['.json'], { 'Cache-Control': 'no-cache' });
   }
   if (path === '/api/rigs') return send(req, res, 200, await rigsPayload(), TYPES['.json'], { 'Cache-Control': 'no-cache' });
+  if (path === '/api/bans') {
+    if (!dbReady) return json(req, res, 200, { ab: null, bc: null, live: false });
+    if (!bansCache.body || Date.now() - bansCache.at > 10 * 60e3) {
+      let b = null;
+      try { b = await kvStore.get('bans'); } catch (e) { console.error('bans from db:', e.message); }
+      bansCache = { at: Date.now(), body: JSON.stringify({ ab: b?.ab || null, bc: b?.bc || null, live: !!b }) };
+    }
+    return send(req, res, 200, bansCache.body, TYPES['.json'], { 'Cache-Control': 'no-cache' });
+  }
   if (path === '/api/aliases') {
     let list = null;
     if (dbReady) { try { list = await activeAliases(); } catch (e) { console.error('aliases:', e.message); } }

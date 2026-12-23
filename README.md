@@ -211,7 +211,23 @@ For search engines:
 Then add the site to Google Search Console (a DNS TXT record proves ownership, so no tag on the page) and submit
 `https://gotorig.ca/sitemap.xml`.
 
-### Back up with email (off until set up)
+### Road bans
+
+**Map layers → Road bans** draws Alberta's highway road bans as lines (amber 90%, red 75%, dark red 50% axle weight)
+and opens the full list, Alberta's and BC's, each with its source and date. A saved site whose route names a banned
+highway, or whose pins or recorded drive run along a ban, says so on its page.
+
+- **Alberta:** the province's Road Ban List PDF (linked from alberta.ca/road-bans; "for information purposes only"),
+  read with a small PDF text reader on Node's zlib (`server/pdftext.mjs`, no library). Each highway row is placed by
+  cutting that highway (Alberta's access and facility roads service, `HWY_NUMBER`) where it crosses the junctions or
+  roads its description names; range and township roads come from the survey grid. Rows it can't place (km posts,
+  town limits, reserve roads) are listed without a line. Lines are found once per new list.
+- **BC:** each of the 28 service areas' seasonal load restriction notices (th.gov.bc.ca). Only the restriction lines
+  are kept; names, phone numbers and emails in the notices are dropped (`public/bans.js`).
+- Refreshed by the ingest job (4x a day) into the kv table as `bans`; served at `GET /api/bans`. A province that
+  can't be read keeps its last list, marked as not rechecked.
+- Not yet: 511 Alberta's API (it needs a developer key), and county and municipal bans.
+
 
 Everything stays on the phone as before. The email only links a copy on the server, so a new phone can get it back.
 
