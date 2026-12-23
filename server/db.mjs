@@ -149,6 +149,12 @@ create table if not exists kv (                     -- small state that must out
   value       jsonb not null,
   updated_at  timestamptz not null default now()
 );
+create table if not exists road_cache (             -- OpenStreetMap roads for route searches (server/roads.mjs): public map data, gzipped
+  key         text primary key,                     -- sha-256 of the Overpass query
+  body        bytea not null,
+  fetched_at  timestamptz not null default now(),
+  used_at     timestamptz not null default now()
+);
 `;
 
 /** Create tables and seed the built-in aliases (existing rows are left as they are). */

@@ -113,8 +113,12 @@ function pointAlong(g, a, b, dist) {
   return P(g, cur);
 }
 
-/** Which way "staying on this road" goes at node cur when arriving from pv, or null at a road end / T. */
-function continuation(g, pv, cur) {
+/**
+ * Which way "staying on this road" goes at node cur when arriving from pv, or null at a road end / T.
+ * prefer: the road being followed, when a short stretch has another name ("Road 219" through a
+ * piece named "Road 212"): a branch back onto it wins.
+ */
+function continuation(g, pv, cur, prefer = '') {
   const opts = g.adj[cur].filter((e) => e.to !== pv);
   if (!opts.length) return null;
   if (opts.length === 1 && g.adj[cur].length <= 2) return opts[0];
@@ -125,9 +129,11 @@ function continuation(g, pv, cur) {
   for (const e of opts) {
     const a = Math.abs(turnOf(inB, headingOut(g, cur, e.to)));
     if (a < ga) { ga2 = ga; ga = a; gentle = e; } else if (a < ga2) ga2 = a;
-    const same = inName && wayLabel(g.ways[e.way]) === inName;
-    if (a > (same ? 75 : 50)) continue;
-    const s = a - (same ? 40 : 0);
+    const w = g.ways[e.way];
+    const back = !!prefer && prefer !== inName && sameRoad(prefer, w);
+    const same = inName && wayLabel(w) === inName;
+    if (a > (back ? 80 : same ? 75 : 50)) continue;
+    const s = a - (back ? 90 : same ? 40 : 0);
     if (s < bestScore) { bestScore = s; best = e; }
   }
   // A Y on an unnamed lease road (one branch 53° left, the other 67° right): no branch is
@@ -141,16 +147,71 @@ function continuation(g, pv, cur) {
  * with the km driven so far. Stops past maxKm or at the end of the road.
  * Returns the trail of nodes (shared, append-only).
  */
-function drive(g, from, to, maxKm, onJunction, everyNode = false) {
+function drive(g, from, to, maxKm, onJunction, everyNode = false, stay = null) {
   const trail = [from, to];
   let pv = from, cur = to, km = edge(g, from, to).km;
+  // "Hwy 49 ... to BA road": the next turn is off Hwy 49, so look for it only while on Hwy 49.
+  if (stay && !sameRoad(stay, g.ways[edge(g, from, to).way])) stay = null;
+  let offStay = 0;
+  // The road being followed, and how far we've been off it (a short piece under another name).
+  let follow = wayLabel(g.ways[edge(g, from, to).way]), offKm = 0;
   for (let guard = 0; guard < 20000 && km <= maxKm; guard++) {
     if (everyNode || g.adj[cur].length > 2) onJunction(cur, pv, km, trail.length);
-    const next = continuation(g, pv, cur);
+    const next = continuation(g, pv, cur, follow);
+    // Road 219 meets Road 212 at a T and carries on 250 m along it: drive the jog, the way a
+    // driver following "Road 219" would, instead of stopping at the T.
+    if (g.adj[cur].length > 2) {
+      const label = follow || wayLabel(g.ways[edge(g, pv, cur).way]);
+      if (label && (!next || !sameRoad(label, g.ways[next.way]))) {
+        const jog = jogPath(g, pv, cur, label);
+        if (jog) {
+          let a = cur;
+          for (const b of jog.path) { km += edge(g, a, b).km; trail.push(b); pv = a; a = b; }
+          cur = a;
+          continue;
+        }
+      }
+    }
     if (!next || trail.length > 2 && next.to === trail[trail.length - 3]) break;
     km += next.km; pv = cur; cur = next.to; trail.push(cur);
+    // A new name for more than a jog's length: that is the road now ("17 Street" becomes "Road 219").
+    const w = g.ways[next.way], label = wayLabel(w);
+    if (!follow) { follow = label; offKm = 0; } else if (sameRoad(follow, w)) offKm = 0;
+    else if ((offKm += next.km) > (label ? JOG_KM : 2)) { follow = label; offKm = 0; }
+    if (stay) { if (sameRoad(stay, w)) offStay = 0; else if ((offStay += next.km) > JOG_KM) break; }
   }
   return { trail, km, end: cur, pv };
+}
+
+/** Is this way the road called label ("Road 219", "Spirit River Highway")? */
+function sameRoad(label, w) { return wayLabel(w) === label || nameCost(label, w) < 0; }
+
+const JOG_KM = 0.3;
+/**
+ * At a T (or where the straight road changes name), does the same road carry on within 300 m to
+ * one side, in the same direction? Returns { path: [nodes after cur ...], km } or null.
+ */
+function jogPath(g, pv, cur, label) {
+  const inB = bearing(P(g, pv), P(g, cur));
+  let best = null;
+  for (const e0 of g.adj[cur]) {
+    if (e0.to === pv || sameRoad(label, g.ways[e0.way])) continue;
+    const a0 = Math.abs(turnOf(inB, headingOut(g, cur, e0.to)));
+    if (a0 < 50 || a0 > 130) continue;   // a jog goes off sideways, then back
+    let p = cur, c = e0.to, d = e0.km;
+    const path = [c];
+    for (let guard = 0; guard < 60 && d <= JOG_KM; guard++) {
+      for (const e of g.adj[c]) {
+        if (e.to === p || !sameRoad(label, g.ways[e.way])) continue;
+        if (Math.abs(turnOf(inB, headingOut(g, c, e.to))) > 35) continue;
+        if (!best || d + e.km < best.km) best = { path: [...path, e.to], km: d + e.km };
+      }
+      const nx = continuation(g, p, c);
+      if (!nx) break;
+      d += nx.km; p = c; c = nx.to; path.push(c);
+    }
+  }
+  return best;
 }
 
 // ------------------------------------------------------------------ road names
@@ -184,6 +245,9 @@ export function roadNames(onto) {
   return out;
 }
 
+// "Highway 97 Frontage Road", "Highway 43 Service Road": beside the highway, not the highway.
+const SIDE_ROAD = /\b(?:frontage|service)\s+(?:road|rd)\b/i;
+
 /** -2 the map names this road the same, +1 the map has a clearly different name, 0 can't tell. */
 function nameCost(onto, w) {
   if (!onto) return 0;
@@ -194,6 +258,7 @@ function nameCost1(onto, w) {
   const want = roadKey(onto);
   const names = [w.name, ...w.alt.split(';')].filter(Boolean);
   if (want.num) {
+    if (!SIDE_ROAD.test(onto) && names.some((nm) => SIDE_ROAD.test(nm))) return 1;
     // ref is "49", "BC 49", "AB 49", "2;49"; names are "Range Road 115", "Township Road 790"
     const nums = new Set(w.ref.split(';').map((r) => r.match(/(\d+[a-z]?)\s*$/i)?.[1]?.toLowerCase()).filter(Boolean));
     for (const nm of names) { const k = roadKey(nm); if (k.num && (k.kind === want.kind || k.kind === 'road' || want.kind === 'road')) nums.add(k.num.toLowerCase()); }
@@ -210,6 +275,7 @@ const WIDE_BEAM = 8000;   // after a step with no distance, many readings tie: k
 const UNKNOWN_KM = 90;   // how far to look for a turn when the step gives no distance
 
 const sigma = (L) => 0.08 * L + 0.12;   // odometer error we accept: ~8% plus 120 m
+const LEASE_UNMAPPED = 1.5;   // what a lease road missing from the map costs (a mapped turn ~1.2 sigma off costs the same)
 
 /**
  * Follow route steps from a start point and return a pin for each step.
@@ -240,9 +306,23 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
     if (d < 12) near.push([d, i]);
   }
   near.sort((a, b) => a[0] - b[0]);
-  if (first.onto) {   // "hwy 49": join that road at its closest point to the start
-    const on = near.filter(([, i]) => g.adj[i].some((e) => nameCost(first.onto, g.ways[e.way]) < 0));
-    if (on.length) seeds = [on[0]];
+  // "From GP take Hwy 43 west 20 km": the km count from where you turn onto Hwy 43, and that is
+  // where the shortest drive from town meets it (west on 100 Ave), not the point of Hwy 43 that is
+  // nearest town as the crow flies (the bypass, 7 km north). So: road distances from the start,
+  // and every place the named road is first reached from another road is a possible turn onto it.
+  let fromStart = null;
+  if (first.onto && near.length) {
+    const reach = fromStart = roadDistances(g, near);
+    const onNamed = (i) => g.adj[i].some((e) => nameCost(first.onto, g.ways[e.way]) < 0);
+    const entries = [];
+    for (let i = 0; i < g.lat.length; i++) {
+      if (!(reach.dist[i] < 40) || !onNamed(i)) continue;
+      const via = reach.via[i];
+      if (via < 0 || nameCost(first.onto, g.ways[via]) >= 0) entries.push([reach.dist[i], i]);
+    }
+    entries.sort((a, b) => a[0] - b[0]);
+    seeds = entries.slice(0, 40);
+    if (seeds.length) seeds.named = true;
   }
   if (!seeds.length) {
     // "From Dawson Creek ..." with no road named: crews leave town on a main road, so start
@@ -262,12 +342,15 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
   }
   if (!seeds.length && near.length) seeds = near.slice(0, 5);
   let states = [];
+  const d0 = seeds.named ? seeds[0][0] : 0;
   for (const [d, i] of seeds) {
     for (const e of g.adj[i]) {
-      if (first.onto && seeds.length === 1 && nameCost(first.onto, g.ways[e.way]) >= 0 && g.adj[i].some((x) => nameCost(first.onto, g.ways[x.way]) < 0)) continue;
+      if (seeds.named && nameCost(first.onto, g.ways[e.way]) >= 0) continue;   // along the named road only
       const out = headingOut(g, i, e.to);
       if (first.heading && Math.abs(turnOf(COMPASS[first.heading], out)) > 60) continue;
-      states.push({ node: i, to: e.to, cost: d * 0.3, odo: 0, parent: null, pin: pinFor(g, i, e.to, first.km), road: wayLabel(g.ways[e.way]), trail: null, step: 0 });
+      states.push({ node: i, to: e.to, cost: seeds.named ? 0.3 * (d - d0) : d * 0.3, odo: 0, parent: null, pin: pinFor(g, i, e.to, first.km),
+        road: wayLabel(g.ways[e.way]), trail: null, step: 0, d0: seeds.named ? d : null,
+        nameMiss: !!(first.onto && roadKey(first.onto).num && !seeds.named) });
     }
   }
   if (!states.length) return fail('No mapped road near the start. Set the start point on the map.', 0);
@@ -278,7 +361,18 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
     const L = intents[s - 1].km, want = intents[s];
     const lo = L != null ? Math.max(0, L - 2.5 * sigma(L)) : 0;
     const hi = L != null ? L + 2.5 * sigma(L) : UNKNOWN_KM;
+    // "Right on RR 92": range roads, township roads and highways are signed. Turn at the road with
+    // that number wherever it is; the km only choose between roads that have it. Look further
+    // than the km say, so an odometer (or a count from town) that is well off still finds it.
+    const signed = !!(want.onto && roadKey(want.onto).num);
+    // Km count along the road this step is on, from its turn: a numbered road the last step named.
+    const prevOnto = s === 1 ? first.onto : intents[s - 1].onto;
+    const stayOn = prevOnto && roadKey(prevOnto).num && !intents[s - 1].straight ? prevOnto : null;
+    const far = signed ? (L != null ? Math.max(hi, 1.6 * L + 8) : UNKNOWN_KM) : hi;
     const next = new Map();
+    // A km count that started too early: the shortest way from town reaches this point without
+    // driving the first road from where this reading joined it, so it isn't the crew's route.
+    const detour = (st, j, km) => st.d0 != null && fromStart && fromStart.dist[j] < Infinity && st.d0 + km - fromStart.dist[j] > Math.max(0.8, 0.08 * km);
     for (const st of states) {
       let seen = 0;
       const made = [];
@@ -291,7 +385,7 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
         // "Continue straight on 11-15 access for 3 km": no turn. The step starts where the last
         // one's km run out, on the same road, whatever the map calls it from there.
         const run = drive(g, st.node, st.to, hi, (j, pv, km, tlen) => {
-          if (km < lo) return;
+          if (km < lo || detour(st, j, km)) return;
           const e = continuation(g, pv, j);
           if (!e) return;
           if (dest && restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) return;
@@ -302,7 +396,8 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
         for (const v of made) v.trail.run = run.trail;
         continue;
       }
-      const run = drive(g, st.node, st.to, hi, (j, pv, km, tlen) => {
+      const run = drive(g, st.node, st.to, far, (j, pv, km, tlen) => {
+        if (detour(st, j, km)) return;
         const inB = bearing(P(g, pv), P(g, j));
         const cont = continuation(g, pv, j);
         for (const e of g.adj[j]) {
@@ -313,20 +408,44 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
           const side = a > 0 ? 'right' : 'left';
           if (want.side && side !== want.side) continue;
           if (want.heading && Math.abs(turnOf(COMPASS[want.heading], headingOut(g, j, e.to))) > 60) continue;
-          if (km < lo) { seen++; continue; }
-          let cost = st.cost + (L != null ? ((km - L) / sigma(L)) ** 2 : 0);
-          cost += seen * (want.side ? (L != null ? 0.15 : 0.6) : 0.01);   // prefer the first such turn
-          cost += nameCost(want.onto, g.ways[e.way]);
+          const nc = nameCost(want.onto, g.ways[e.way]);
+          const named = signed && nc < 0;
+          if (!named && km < lo) { seen++; continue; }
+          if (!named && km > hi) continue;
+          let cost = st.cost;
+          if (named) cost += L != null ? Math.min(((km - L) / (2 * sigma(L))) ** 2, 16) : km * 0.01;
+          else {
+            cost += L != null ? ((km - L) / sigma(L)) ** 2 : 0;
+            cost += seen * (want.side ? (L != null ? 0.15 : 0.6) : 0.01);   // prefer the first such turn
+          }
+          cost += nc;
           cost += Math.abs(a) < 40 ? 0.4 : 0;
           seen++;
           const odo = st.odo + km;
           if (dest && restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) continue;   // can't reach the site any more
           keep({ node: j, to: e.to, cost, odo, parent: st, trail: { run: null, len: tlen }, step: s,
-            pin: pinFor(g, j, e.to, want.km), road: wayLabel(g.ways[e.way]), legKm: km });
+            pin: pinFor(g, j, e.to, want.km), road: wayLabel(g.ways[e.way]), legKm: km, named, nameMiss: signed && !named });
         }
-      });
+      }, false, stayOn);
+      // Finding the site, last step "left into the lease" with no km: the lease road is often not
+      // on the map. Where the km run out is a reading of its own, so a mapped turn wins only when
+      // it is near that point, not just any left turn 1.5 km early.
+      if (!dest && s === n - 1 && want.into && want.km == null && L != null) {
+        let acc = 0;
+        for (let k = 1; k < run.trail.length - 1; k++) {
+          acc += edge(g, run.trail[k - 1], run.trail[k])?.km || 0;
+          if (acc < L) continue;
+          const j = run.trail[k], to = run.trail[k + 1];
+          keep({ node: j, to, cost: st.cost + ((acc - L) / sigma(L)) ** 2 + LEASE_UNMAPPED, odo: st.odo + acc, parent: st,
+            trail: { run: run.trail, len: k + 1 }, step: s, pin: pinFor(g, j, to, null), road: '', legKm: acc, unmapped: true });
+          break;
+        }
+      }
       for (const v of made) v.trail.run = run.trail;
     }
+    // A road with the number they gave is on the map: only those turns count. None is: keep the
+    // turns the km point to, and say the name didn't match.
+    if (signed && [...next.values()].some((v) => v.named)) for (const [k, v] of next) if (!v.named) next.delete(k);
     // Nothing fits: that road is probably missing from the map (lease roads often are).
     // Keep the pins found so far and finish from here.
     debug?.(s, next, states);
@@ -345,7 +464,11 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
       const at = pointAtKm(g, run.trail, want);
       st.endGap = 0; st.endRun = run.trail; st.endNode = run.trail.at(-1); st.endPoint = at.point;
       st.endKm = st.odo + at.km;
-      st.final = st.cost + (Ln != null && at.km < Ln - 2 * sigma(Ln) ? ((Ln - at.km) / sigma(Ln)) ** 2 : 0);   // the road ran out early
+      st.short = Ln != null && at.km < Ln - Math.max(0.5, 2 * sigma(Ln)) ? Ln - at.km : 0;   // the road ran out early
+      // A road with the name they gave that runs out is a road the map is missing, not a wrong
+      // reading ("Gold rd for 19 km", 1.5 km of it mapped): that costs less than an unnamed one.
+      const named = intents[last].onto && nameCost(intents[last].onto, g.ways[edge(g, st.node, st.to).way]) < 0;
+      st.final = st.cost + (st.short ? Math.min(((Ln - at.km) / sigma(Ln)) ** 2, named ? 6 : Infinity) : 0);
       continue;
     }
     let bestGap = haversine(P(g, st.node), dest), atKm = 0, endNode = st.node;
@@ -385,7 +508,8 @@ function result(g, best, dest, intents, { failedStep = null }) {
   const lineTo = [];   // lineTo[k]: line length once it reaches step k's turn
   chain.forEach((st, k) => {
     lineTo[st.step] = line.length;
-    pins[st.step] = { ...st.pin, km: Math.round(st.odo * 10) / 10, road: st.road };
+    pins[st.step] = st.unmapped ? null : { ...st.pin, km: Math.round(st.odo * 10) / 10, road: st.road };
+    if (st.unmapped) notes.push(`The last turn (step ${st.step + 1}) isn't on the map, probably the lease road. The ★ is where the km before it run out.`);
     const nx = chain[k + 1];
     const tr = nx ? nx.trail.run?.slice(0, nx.trail.len) : st.endRun && st.endRun.slice(0, st.endRun.indexOf(st.endNode) + 1 || undefined);
     if (tr) for (const i of tr) line.push(P(g, i));
@@ -393,6 +517,8 @@ function result(g, best, dest, intents, { failedStep = null }) {
       const off = nx.legKm - intents[k].km;
       if (Math.abs(off) >= Math.max(0.3, intents[k].km * 0.05)) notes.push(`Step ${k + 2}: the map puts this turn at ${round(nx.legKm)} km, not ${round(intents[k].km)} km.`);
     }
+    // They named a numbered road and the map has no road by that number here: say which road it took.
+    if (st.nameMiss) notes.push(`Step ${st.step + 1}: the map has no “${intents[st.step].onto}” here. ${st.step ? `The turn at ${round(st.legKm)} km` : 'The start'} is on ${st.road ? `“${st.road}”` : 'a road with no name on the map'}, so check it.`);
   });
   let endGap = best.endGap ?? (dest ? haversine(P(g, best.node), dest) : 0);
   const end = best.endPoint || P(g, best.endNode ?? best.node);
@@ -412,15 +538,63 @@ function result(g, best, dest, intents, { failedStep = null }) {
       return { ok: false, pins, line, endKm: round(keep?.odo ?? 0), endGap: round(endGap), failedStep, notes, alternatives: 0, partial: true, end };
     }
   }
-  const lastOnly = failedStep === intents.length - 1 && endGap < 1;
-  const ok = (failedStep == null || lastOnly) && endGap < 1.5;
+  // The last turn missing is fine when it's only the turn into the lease (no km to drive after
+  // it): the site is right there. A last step with km to drive can't be skipped.
+  const lastKm = intents.at(-1).km;
+  const lastOnly = failedStep === intents.length - 1 && endGap < 1 && (dest || lastKm == null || lastKm <= 0.5);
+  const lastDone = failedStep == null ? intents.length - 1 : failedStep - 1;
+  if (!dest && best.short) {
+    notes.unshift(`The road in step ${lastDone + 1} ends on the map ${round(best.short)} km short of the ${round(intents[lastDone].km)} km in the directions, so it is probably missing from the map${failedStep != null ? ` (and so is step ${failedStep + 1})` : ''}. The site isn't placed.`);
+    if (failedStep == null) failedStep = intents.length - 1;
+  }
+  const ok = (failedStep == null || lastOnly) && endGap < 1.5 && !(!dest && best.short);
   if (lastOnly) notes.unshift(`The last turn (step ${failedStep + 1}) isn't on the map, probably the lease road. The site pin covers it.`);
-  else if (failedStep != null) notes.unshift(`Couldn't find step ${failedStep + 1} on the map${intents[failedStep].side ? ` (a ${intents[failedStep].side} turn)` : ''}. That road may be missing from the map: set the remaining pins yourself.`);
+  else if (failedStep != null && !(!dest && best.short)) notes.unshift(`Couldn't find step ${failedStep + 1} on the map${intents[failedStep].side ? ` (a ${intents[failedStep].side} turn)` : ''}. That road may be missing from the map: set the remaining pins yourself.`);
   else if (endGap >= 1.5) notes.unshift(`The best match ends ${round(endGap)} km from the site, so these pins are probably wrong. Check the distances, or set the start point on the map.`);
-  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0, end };
+  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0, end, short: dest ? 0 : round(best.short || 0) };
 }
 
 const round = (x) => Math.round(x * 10) / 10;
+
+/**
+ * Shortest road distance (km) from the start to every node, from the nodes nearest the start
+ * (`near`: [straightKm, node] sorted). via[i] is the way the shortest drive arrives on (-1 at the start).
+ */
+function roadDistances(g, near) {
+  const n = g.lat.length, dist = new Float64Array(n).fill(Infinity), via = new Int32Array(n).fill(-1);
+  const hk = [], hv = [];   // binary heap of (km, node)
+  const push = (k, v) => {
+    let i = hk.length; hk.push(k); hv.push(v);
+    while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p; }
+    hk[i] = k; hv[i] = v;
+  };
+  const pop = () => {
+    const k = hk[0], v = hv[0], lk = hk.pop(), lv = hv.pop();
+    if (hk.length) {
+      let i = 0;
+      for (;;) {
+        let c = 2 * i + 1;
+        if (c >= hk.length) break;
+        if (c + 1 < hk.length && hk[c + 1] < hk[c]) c++;
+        if (hk[c] >= lk) break;
+        hk[i] = hk[c]; hv[i] = hv[c]; i = c;
+      }
+      hk[i] = lk; hv[i] = lv;
+    }
+    return [k, v];
+  };
+  const close = near.filter(([d]) => d <= Math.max(0.5, near[0][0] + 0.2)).slice(0, 12);
+  for (const [d, i] of close) if (d < dist[i]) { dist[i] = d; push(d, i); }
+  while (hk.length) {
+    const [d, i] = pop();
+    if (d > dist[i]) continue;
+    for (const e of g.adj[i]) {
+      const nd = d + e.km;
+      if (nd < dist[e.to]) { dist[e.to] = nd; via[e.to] = e.way; push(nd, e.to); }
+    }
+  }
+  return { dist, via };
+}
 /** The point km along a trail of nodes (or its end, if shorter): { point: [lat, lon], km }. */
 function pointAtKm(g, trail, km) {
   let done = 0;
@@ -473,15 +647,33 @@ export function roadQuery(box, start, dest) {
   return `[out:json][timeout:90];(way["highway"~"^(${rural})(_link)?$"]["access"!~"^no$"](${b});${named}${local(start, 4000)}${local(dest, 6000)});out tags geom qt;`;
 }
 
-/** Drivable roads for a route, from the phone's cache or the OpenStreetMap Overpass API. */
-export async function fetchRoads(start, dest, totalKm = 0, { signal } = {}) {
-  const box = routeBox(start, dest, totalKm);
-  const q = roadQuery(box, start, dest);
-  const key = new URL(`./__roads/v2/${encodeURIComponent([...start, ...dest].map((v) => v.toFixed(3)).join(',') + '|' + Math.round(totalKm))}`, globalThis.location?.href || 'http://localhost/').href;
+/**
+ * The area to ask for, snapped outward to a 0.02° grid, and the two ends to ~500 m: the same
+ * search from the same town asks the same question, so a cached answer (on the phone or on
+ * GoToRig's server) can be used again.
+ */
+export function roadAsk(box, start, dest) {
+  const out = (v, up) => (up ? Math.ceil(v / 0.02) : Math.floor(v / 0.02)) * 0.02;
+  const pt = (p) => p.map((v) => Math.round(v * 200) / 200);
+  return { box: [out(box[0]), out(box[1]), out(box[2], true), out(box[3], true)].map((v) => Math.round(v * 100) / 100), start: pt(start), dest: pt(dest) };
+}
+
+/** Drivable roads for a route, from the phone's cache, GoToRig's road cache, or the OpenStreetMap Overpass API. */
+export async function fetchRoads(start, dest, totalKm = 0, opts = {}) {
+  return fetchRoadsIn(routeBox(start, dest, totalKm), start, dest, opts);
+}
+/** Drivable roads in a box [s, w, n, e] (with town streets around start and dest). */
+export async function fetchRoadsIn(box0, start, dest, { signal, onBusy } = {}) {
+  const ask = roadAsk(box0, start, dest);
+  const q = roadQuery(ask.box, ask.start, ask.dest);
+  const key = new URL(`./__roads/v3/${encodeURIComponent([...ask.box, ...ask.start, ...ask.dest].join(','))}`, globalThis.location?.href || 'http://localhost/').href;
   const cache = await globalThis.caches?.open(ROAD_CACHE).catch(() => null);
   const hit = await cache?.match(key);
   if (hit) return { osm: await hit.json(), cached: true };
-  const { osm, text } = await overpass(q, { signal });
+  const { osm, text } = await fromServer(ask, { signal }).catch((err) => {
+    if (err.name === 'AbortError') throw err;
+    return overpass(q, { signal, onBusy });
+  });
   if (cache) {
     await cache.put(key, new Response(text, { headers: { 'content-type': 'application/json' } })).catch(() => {});
     const keys = await cache.keys();
@@ -490,21 +682,43 @@ export async function fetchRoads(start, dest, totalKm = 0, { signal } = {}) {
   return { osm, cached: false };
 }
 
-/** Run an Overpass query on the first mirror that answers properly. */
-async function overpass(q, { signal } = {}) {
+/** GoToRig's server keeps the roads it has fetched (server/roads.mjs), so the next search nearby is quick. */
+async function fromServer(ask, { signal } = {}) {
+  if (!globalThis.location || !/^https?:$/.test(globalThis.location.protocol)) throw new Error('no server');
+  const r = await fetch('api/roads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ask), signal });
+  if (!r.ok) throw new Error(`road cache said ${r.status}`);
+  const text = await r.text();
+  const osm = JSON.parse(text);
+  if (!Array.isArray(osm.elements)) throw new Error('road cache sent nothing');
+  return { osm, text };
+}
+
+export const ROADS_BUSY = 'The free road map server is busy right now';
+const wait = (ms, signal) => new Promise((ok, no) => {
+  const t = setTimeout(ok, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); no(Object.assign(new Error('aborted'), { name: 'AbortError' })); }, { once: true });
+});
+/**
+ * Run an Overpass query on the first mirror that answers properly. All four busy: wait and go
+ * round again (twice), telling the screen through onBusy(round). Then a plain-words error.
+ */
+export async function overpass(q, { signal, onBusy, rounds = 3, fetchFn = fetch, pauses = [5000, 15000] } = {}) {
   let lastErr;
-  for (const url of OVERPASS) {
-    try {
-      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal });
-      const text = await r.text();
-      // Some mirrors answer 200 with an HTML error page when their database is down.
-      if (!r.ok || text[0] !== '{') throw new Error(r.ok ? 'road map server is busy' : `road map server said ${r.status}`);
-      const osm = JSON.parse(text);
-      if (!Array.isArray(osm.elements) || (osm.remark && /error/i.test(osm.remark))) throw new Error('road map server is busy');
-      return { osm, text };
-    } catch (err) { if (err.name === 'AbortError') throw err; lastErr = err; }
+  for (let round = 0; round < rounds; round++) {
+    if (round) { onBusy?.(round); await wait(pauses[round - 1] ?? pauses.at(-1), signal); }
+    for (const url of OVERPASS) {
+      try {
+        const r = await fetchFn(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal });
+        const text = await r.text();
+        // Some mirrors answer 200 with an HTML error page when their database is down.
+        if (!r.ok || text[0] !== '{') throw new Error(r.ok ? 'busy' : `said ${r.status}`);
+        const osm = JSON.parse(text);
+        if (!Array.isArray(osm.elements) || (osm.remark && /error|timed out|out of memory/i.test(osm.remark))) throw new Error('busy');
+        return { osm, text };
+      } catch (err) { if (err.name === 'AbortError') throw err; lastErr = err; }
+    }
   }
-  throw lastErr;
+  throw Object.assign(new Error(ROADS_BUSY), { busy: true, cause: lastErr });
 }
 
 // ------------------------------------------------------------------ landmark starts

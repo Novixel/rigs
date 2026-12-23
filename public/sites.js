@@ -117,21 +117,59 @@ export function decodeMove(code) {
 }
 
 // ------------------------------------------------------------------ routes
-// Distances in typed directions: "60 km", "7.5km", "800 m". A number glued to a letter
+// Crew shorthand -> the words the rest of this file reads. Run on the whole sheet before it is
+// split, so the saved steps read the same way ("rge rd 92" is saved as "range rd 92").
+const SHORTHAND = [
+  [/\b(?:hiway|hiwy|hgwy|hway|highwy|hwy\.)(?=[\s#]*\d|\s|$)/gi, 'hwy'],
+  [/\b(hwy|highway)#?(\d)/gi, '$1 $2'],                                         // "hwy43", "hwy#43"
+  [/\b(?:rge|rng|rnge|rang)\.?\s*(rd|road)\b\.?/gi, 'range $1'],                // "rge rd 92", "RNG RD 92"
+  [/\b(?:twnshp|twnship|twshp|twsp|tshp)\b\.?/gi, 'twp'],                       // "twnshp rd 710" 
+  [/\blft\b/gi, 'left'],
+  [/\b(?:rght|rgt|rht)\b/gi, 'right'],
+  [/\b(?:aprox|aprx|appx|apx|approx)\b\.?/gi, 'approx'],
+  [/\blse\b/gi, 'lease'],
+  [/(\d)\s*kms\b/gi, '$1 km'],
+];
+const MILES = /\b\d+(?:[.,]\d+)?\s*(?:mi|miles?)\b|\bmiles\b/i;
+/** Does the sheet give distances in miles? Only when it says so: kilometres are the default. */
+export const sheetSaysMiles = (text) => MILES.test(String(text || ''));
+
+/**
+ * Crew shorthand to plain words, and "turns into" dropped. With miles, a bare "go 5" is 5 mi.
+ *   "lft on rge rd 92 aprox 5 kms" -> "left on range rd 92 approx 5 km"
+ */
+export function normalizeDirections(text, { miles = sheetSaysMiles(text) } = {}) {
+  let t = String(text || '');
+  for (const [re, to] of SHORTHAND) t = t.replace(re, to);
+  // "Hwy 43 turns into Hwy 2": the same road under a new name, not a turn.
+  t = t.replace(new RegExp(String.raw`\b(?:(?:it|the\s+road|road)\s+)?(?:turns|becomes|changes)\s+(?:in)?to\s+(?:the\s+)?(?:${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD}\b|[a-z0-9.'&-]+)?`, 'gi'), ' ');
+  if (miles) t = t.replace(BARE_GO, (m, n) => `${m} mi`);
+  return t.replace(/[ \t]{2,}/g, ' ');
+}
+
+// Distances in typed directions: "60 km", "7.5km", "800 m", "5 miles". A number glued to a letter
 // (e.g. the 5 in "W5M") is not a distance.
-const DIST = /(?:^|[^\w./-])(\d+(?:[.,]\d+)?)\s*(km|kms|kilometers?|kilometres?|k|m|meters?|metres?)\b/i;
+const DIST = /(?:^|[^\w./-])(\d+(?:[.,]\d+)?)\s*(km|kms|kilometers?|kilometres?|k|miles?|mi|m|meters?|metres?)\b/i;
+/** A number and its unit -> km. Kilometres unless it says miles; "2 m" is a short "2 km", not 2 metres. */
+function toKm(v, unit) {
+  if (/^k/i.test(unit)) return v;
+  if (/^mi/i.test(unit)) return Math.round(v * 1.609344 * 1000) / 1000;
+  if (/^m$/i.test(unit) && v < 10) return v;
+  return v / 1000;
+}
 export function distanceIn(text) {
   const m = String(text || '').match(DIST);
   if (!m) return null;
-  const v = parseFloat(m[1].replace(',', '.'));
-  return /^k/i.test(m[2]) ? v : v / 1000;
+  return toKm(parseFloat(m[1].replace(',', '.')), m[2]);
 }
+// "go 0.2", "travel approx 24.5": a bare number after a driving word is a distance.
+const BARE_GO = /\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy|km|kms|k|mi|miles?|m|kilomet\w*|met(?:er|re)s?)\b)/gi;
 
 /** Every distance in a piece of text, in km ("go 0.2" after go/drive/travel counts as km). */
 function distancesIn(text) {
   const out = [];
   const re = new RegExp(DIST.source, 'gi');
-  for (const m of String(text).matchAll(re)) { const v = parseFloat(m[1].replace(',', '.')); out.push(/^k/i.test(m[2]) ? v : v / 1000); }
+  for (const m of String(text).matchAll(re)) out.push(toKm(parseFloat(m[1].replace(',', '.')), m[2]));
   if (!out.length) {
     const bare = String(text).match(/\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy)\b)/i);
     if (bare) out.push(parseFloat(bare[1].replace(',', '.')));
@@ -178,7 +216,7 @@ export function parseLandmark(text) {
  * @returns {{ side: 'right'|'left'|null, onto: string|null, heading: string|null, km: number|null, into: boolean, straight: boolean, start: string|null }}
  */
 export function stepIntent(text) {
-  const t = String(text || '');
+  const t = normalizeDirections(text);
   const side = (t.match(/\b(right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)/i)?.[1] || '').toLowerCase();
   const onto = t.match(new RegExp(String.raw`\b(?:right|left|rt|lt)\s+(?:on|onto|at|to|into)\s+(?:the\s+)?(${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i'))?.[1]
     || t.match(new RegExp(String.raw`\b(?:to|onto|until|till|up\s+to)\s+(?:the\s+)?(${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i'))?.[1]
@@ -224,7 +262,7 @@ export function parseDirections(text) {
 
 function splitDirections(text) {
   const pieces = [];
-  for (const line of String(text || '').split(/\r?\n|;|,?\s+\bthen\b\s+/i)) {
+  for (const line of normalizeDirections(text).split(/\r?\n|;|,?\s+\bthen\b\s+/i)) {
     const l = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '');           // drop list markers: "1.", "2)", "-"
     const cuts = new Set([0]);
     const turnEnds = [];
@@ -323,6 +361,65 @@ export function looksLikeDirections(text) {
   const turns = steps.filter((s) => { const it = stepIntent(s.text); return it.side || it.straight || (it.heading && it.onto); }).length;
   const kms = (t.match(new RegExp(DIST.source, 'gi')) || []).length + (t.match(READING) || []).length;
   return steps.length >= 2 && turns >= 1 && (kms >= 1 || turns >= 2);
+}
+
+// ------------------------------------------------------------------ sheets written backwards
+// Some sheets start at the lease and drive out to the highway ("From the lease go 2 km, right on
+// RR 92 for 6 km, left on Hwy 43 to GP"). Read that way round, the search would start in the wrong
+// place, so the app spots it and offers to flip it.
+const SITE_WORD = String.raw`(?:lease|site|location|loc|rig|pad|well\s*site|camp|battery|plant)`;
+const FROM_SITE = new RegExp(String.raw`^\W*(?:from|leaving|leave|exit(?:ing)?|out\s+of|coming\s+out\s+of|head(?:ing)?\s+out\s+of)\s+(?:the\s+|your\s+)?${SITE_WORD}\b`, 'i');
+const TOWN_ALIAS = { gp: 'Grande Prairie', dc: 'Dawson Creek', fsj: 'Fort St. John' };
+const TO_TOWN = /\b(?:to|into|back\s+to|towards?)\s+(?:the\s+)?(?:town|city|pavement|highway|hwy|blacktop)\b/i;
+const TO_PLACE = /\b(?:to|into|back\s+to)\s+((?:gp|dc|fsj)\b|[A-Z][A-Za-z.']+(?:\s+[A-Z][A-Za-z.']+){0,2})\W*$/;
+
+/**
+ * Is this sheet written from the site out to town? { start } names the town to start from when
+ * the last step says ("... to GP"), else null. Returns null when it reads the normal way.
+ */
+export function reversedSheet(steps) {
+  if (steps.length < 2) return null;
+  const first = String(steps[0].text || ''), last = String(steps.at(-1).text || '');
+  if (/^\W*(?:from|form|frm|start|leave|leaving)\b/i.test(first) && !FROM_SITE.test(first)) return null;   // "From GP ..."
+  const out = FROM_SITE.test(first);
+  const town = last.match(TO_PLACE)?.[1];
+  const home = TO_TOWN.test(last) || (town && !/^(?:the|lease|site|rig|location)$/i.test(town));
+  if (!out && !home) return null;
+  if (!out && /\binto\b/i.test(last) && !TO_TOWN.test(last) && !town) return null;
+  const start = town ? (TOWN_ALIAS[town.toLowerCase()] || town) : null;
+  return { start };
+}
+
+const OPP_SIDE = { right: 'left', left: 'right' };
+const OPP_HEADING = { north: 'south', south: 'north', east: 'west', west: 'east' };
+const km1 = (k) => `${Math.round(k * 10) / 10} km`;
+/**
+ * A sheet written from the site out, flipped to drive in: the roads in the other order, every
+ * left a right. Returns the new text (one step per line) for parseDirections.
+ *   "From the lease left on lease road 2 km / right on RR 92 6 km / left on Hwy 43 to GP"
+ *   -> "From Grande Prairie take Hwy 43 / Turn right onto RR 92 for 6 km / Turn left onto lease road for 2 km / Turn right into the lease"
+ */
+export function flipDirections(steps, start = reversedSheet(steps)?.start || null) {
+  let its = steps.map((s) => ({ ...stepIntent(s.text), km: s.km ?? stepIntent(s.text).km }));
+  // "From the lease" on its own (the turn comes in the next piece): nothing to drive yet.
+  if (its.length > 1 && !its[0].side && !its[0].onto && its[0].km == null) its = its.slice(1);
+  const n = its.length, lines = [];
+  for (let j = 0; j < n; j++) {
+    const leg = its[n - 1 - j];
+    const road = leg.onto && !new RegExp(String.raw`^${SITE_WORD}$`, 'i').test(leg.onto) ? leg.onto : null;
+    const head = leg.heading ? ` ${OPP_HEADING[leg.heading]}` : '';
+    const dist = leg.km != null ? ` for ${km1(leg.km)}` : '';
+    if (j === 0) {
+      lines.push(`${start ? `From ${start} take` : 'Take'} ${road || 'the road'}${head}${dist}`);
+      continue;
+    }
+    const side = OPP_SIDE[its[n - j].side];
+    const turn = side ? `Turn ${side}` : 'Turn';
+    lines.push(`${turn}${road ? ` onto ${road}` : ''}${head}${dist}`);
+  }
+  const into = OPP_SIDE[its[0].side];
+  lines.push(into ? `Turn ${into} into the lease` : 'Into the lease');
+  return lines.join('\n');
 }
 
 /** Odometer reading at the start of each step, and the total. */
