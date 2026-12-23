@@ -49,6 +49,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
   max-height: 46vh; max-height: 46dvh; display: flex; flex-direction: column; transition: max-height .22s ease; padding-bottom: var(--safe-b); }
 .sheet.full { max-height: calc(88vh - var(--safe-t)); max-height: calc(100dvh - 76px - var(--safe-t)); }
 .sheet.mini { max-height: 128px; }
+/* Tucked: flicked down out of the way, just the handle shows (tap or drag it to bring the panel back). */
+.sheet.tuck { max-height: calc(44px + var(--safe-b)); }
+.sheet.tuck .panel { visibility: hidden; }
 .handle { border: 0; background: transparent; padding: 14px 0 14px; flex: none; width: 100%; min-height: 44px; touch-action: none; cursor: grab; }
 .handle span { display: block; width: 44px; height: 5px; border-radius: 3px; background: #3a404c; margin: 0 auto; }
 .panel { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 14px 14px; -webkit-overflow-scrolling: touch; }
@@ -65,7 +68,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .top { right: auto; width: 400px; }
   .sheet { top: calc(72px + var(--safe-t)); left: 10px; right: auto; bottom: 10px; width: 400px; max-height: none;
     border-radius: var(--radius); border: 1px solid var(--line); }
-  .sheet.full, .sheet.mini { max-height: none; }
+  .sheet.full, .sheet.mini, .sheet.tuck { max-height: none; }
+  .sheet.tuck .panel { visibility: visible; }
   .handle { display: none; }
   .panel { padding-top: 12px; }
   .layers { top: calc(10px + var(--safe-t)); flex-direction: row; }
@@ -131,7 +135,7 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: v
   font-size: 12px; font-weight: 600; box-shadow: none; white-space: nowrap; }
 .rig-label::before { display: none; }
 .leaflet-bottom.leaflet-right { bottom: calc(46vh + 4px); }
-@media (max-width: 819px) { .sheet-mini .leaflet-bottom.leaflet-right { bottom: 132px; } }
+@media (max-width: 819px) { .sheet-mini .leaflet-bottom.leaflet-right { bottom: 132px; } .sheet-tuck .leaflet-bottom.leaflet-right { bottom: 48px; } }
 @media (min-width: 820px) { .leaflet-bottom.leaflet-right { bottom: 0; } }
 
 .toast { position: fixed; z-index: 2000; left: 50%; top: calc(74px + var(--safe-t)); transform: translateX(-50%);
@@ -260,6 +264,7 @@ body.has-bar #map { top: calc(env(safe-area-inset-top, 0px) + var(--bar-h)); }
 @media (min-width: 820px) { .supporter { justify-content: center; } .sb-text { flex: 0 1 auto; } }
 /* keyboard up: give the room back */
 body.kb-open .supporter { display: none; }
+.supporter { touch-action: none; }   /* flicks away (flick.js) */
 body.kb-open.has-bar { --safe-t: env(safe-area-inset-top, 0px); }
 body.kb-open.has-bar #map { top: 0; }
 .lead { color: var(--text); line-height: 1.45; }
@@ -353,6 +358,9 @@ body.kb-open.has-bar #map { top: 0; }
 .ask { position: fixed; z-index: 1900; left: 50%; top: calc(70px + var(--safe-t)); transform: translateX(-50%);
   width: min(420px, calc(100vw - 20px)); background: var(--card); color: var(--text); border: 1px solid var(--line);
   border-radius: var(--radius); box-shadow: 0 8px 28px #0009; padding: 12px 14px 12px; }
+/* flick.js: the card follows a finger and flicks away; typing and the text boxes keep their normal touch. */
+.ask { touch-action: none; }
+.ask input, .ask textarea, .ask select { touch-action: auto; }
 .ask-x { position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; border: 0; background: none; color: var(--muted);
   font-size: 24px; line-height: 1; cursor: pointer; border-radius: 10px; }
 .ask-q { font-weight: 700; font-size: 16px; padding-right: 36px; }
@@ -386,3 +394,13 @@ body.kb-open.has-bar #map { top: 0; }
 .backup { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
 .backup h3 { margin: 10px 0 4px; }
 .backup form .field { display: block; margin: 6px 0 10px; }
+
+/* Talk instead of type (dictate.js): a mic inside the right edge of each text box; beside the box in the search bar. */
+.dict-wrap { position: relative; display: block; }
+.dict-wrap > .has-mic { width: 100%; padding-right: 46px; box-sizing: border-box; }
+.dict-mic { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 42px; height: 42px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; touch-action: manipulation; }
+.dict-wrap.area .dict-mic { top: 4px; transform: none; }
+.search .dict-mic { position: static; transform: none; flex: none; }
+.dict-mic.on { background: var(--accent); color: var(--accent-ink, #111); animation: micpulse 1.2s ease-in-out infinite; }
+@keyframes micpulse { 0%, 100% { box-shadow: 0 0 0 0 #ff7a1a88; } 50% { box-shadow: 0 0 0 8px #ff7a1a00; } }

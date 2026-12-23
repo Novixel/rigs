@@ -28,6 +28,8 @@ import {
 } from './layers.js';
 import { pickDeal } from './deals.js';
 import { newIdeaRef, tipLink } from './tip.js';
+import { micsEverywhere } from './dictate.js';
+import { flickAway, tapOutside } from './flick.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -234,6 +236,8 @@ const fmtKm = (k) => (k < 10 ? k.toFixed(1) : Math.round(k)) + ' km';
 const odo = (k) => `km ${Math.round(k * 10) / 10}`;
 const gmapsNav = (p) => `https://www.google.com/maps/dir/?api=1&destination=${p.lat.toFixed(6)},${p.lon.toFixed(6)}&travelmode=driving`;
 const gmapsView = (p) => `https://www.google.com/maps/search/?api=1&query=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+// Talk instead of type: a mic in every text box (dictate.js), now and as the app draws more.
+queueMicrotask(() => micsEverywhere(document.body, { toast }));
 function toast(msg, ms = 2400) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, ms);
@@ -245,21 +249,26 @@ async function shareLink(title, url, text = title) {
   if (navigator.share) { try { await navigator.share({ title, text, url }); } catch { /* cancelled */ } } else copyText(url, 'Link copied');
 }
 const sheet = $('#sheet');
+// Modes: 'tuck' (just the handle: flicked down out of the way), 'mini', '' (half), 'full'.
 const setSheet = (mode) => {
   sheet.classList.toggle('full', mode === 'full'); sheet.classList.toggle('mini', mode === 'mini');
+  sheet.classList.toggle('tuck', mode === 'tuck');
   document.body.classList.toggle('sheet-mini', mode === 'mini');   // keeps the map attribution just above the sheet
+  document.body.classList.toggle('sheet-tuck', mode === 'tuck');
 };
+const sheetTucked = () => sheet.classList.contains('tuck');
 let sheetDragged = 0;   // when the last drag ended, so the tap that ends it doesn't also toggle
 $('#handle').addEventListener('click', () => {
   if (Date.now() - sheetDragged < 400) return;
-  setSheet(sheet.classList.contains('full') ? 'mini' : sheet.classList.contains('mini') ? '' : 'full');
+  setSheet(sheetTucked() ? '' : sheet.classList.contains('full') ? 'mini' : sheet.classList.contains('mini') ? '' : 'full');
 });
 // Slide the panel with a finger: drag its handle, or drag the list down once it's scrolled to the top.
-// It follows the finger, then settles on the nearest of small / half / tall (a quick flick goes one step).
+// It follows the finger, then settles on the nearest of tucked / small / half / tall (a quick flick goes one
+// step). Tucked is just the handle: one flick down from small gets the panel out of the way; tap to bring it back.
 (() => {
   const phone = () => !matchMedia('(min-width: 820px)').matches && !document.body.classList.contains('kb-open');
-  const steps = () => [128, innerHeight * 0.46, innerHeight - 76];
-  const modes = ['mini', '', 'full'];
+  const steps = () => [44, 128, innerHeight * 0.46, innerHeight - 76];
+  const modes = ['tuck', 'mini', '', 'full'];
   let drag = null;
   const begin = (y) => { drag = { y0: y, h0: sheet.getBoundingClientRect().height, y, t: performance.now(), v: 0, on: false }; };
   const move = (y) => {
@@ -269,7 +278,7 @@ $('#handle').addEventListener('click', () => {
     if (!drag.on && Math.abs(y - drag.y0) < 6) return false;
     if (!drag.on) { drag.on = true; sheet.style.transition = 'none'; }
     const s = steps();
-    sheet.style.maxHeight = Math.round(Math.min(s[2], Math.max(80, drag.h0 - (y - drag.y0)))) + 'px';
+    sheet.style.maxHeight = Math.round(Math.min(s[3], Math.max(44, drag.h0 - (y - drag.y0)))) + 'px';
     return true;
   };
   const end = () => {
@@ -277,9 +286,9 @@ $('#handle').addEventListener('click', () => {
     if (!d?.on) return;
     const h = sheet.getBoundingClientRect().height, s = steps();
     let i = s.reduce((best, x, k) => (Math.abs(x - h) < Math.abs(s[best] - h) ? k : best), 0);
-    const cur = modes.indexOf(sheet.classList.contains('full') ? 'full' : sheet.classList.contains('mini') ? 'mini' : '');
+    const cur = modes.indexOf(sheetTucked() ? 'tuck' : sheet.classList.contains('full') ? 'full' : sheet.classList.contains('mini') ? 'mini' : '');
     if (d.v > 0.6) i = Math.min(i, Math.max(0, cur - 1));         // flicked down
-    else if (d.v < -0.6) i = Math.max(i, Math.min(2, cur + 1));   // flicked up
+    else if (d.v < -0.6) i = Math.max(i, Math.min(3, cur + 1));   // flicked up
     sheet.style.transition = ''; sheet.style.maxHeight = '';
     setSheet(modes[i]);
     sheetDragged = Date.now();
@@ -467,7 +476,7 @@ $('#search').addEventListener('submit', (e) => {
   const hits = searchRigs(q.value);
   if (hits.length === 1) go({ type: 'rig', id: hits[0].id });
   else if (hits.length) {
-    if (sheet.classList.contains('mini')) setSheet('');
+    if (sheet.classList.contains('mini') || sheetTucked()) setSheet('');
     map.fitBounds(L.latLngBounds(hits.map((r) => [r.lat, r.lon])).pad(0.15), { maxZoom: 11 });
   }
 });
@@ -491,7 +500,7 @@ function hideKeyboard() {
   const el = document.activeElement;
   if (el === q || (el?.matches?.('input, textarea') && !panel().contains(el))) el.blur();
 }
-q.addEventListener('focus', () => { if (sheet.classList.contains('mini')) setSheet(''); });
+q.addEventListener('focus', () => { if (sheet.classList.contains('mini') || sheetTucked()) setSheet(''); });
 q.addEventListener('blur', () => setTimeout(fitKeyboard, 300));   // some phones don't fire resize when it closes
 // Touching the results (to scroll or pick one) or the map means "I'm done typing".
 for (const ev of ['touchstart', 'wheel']) $('#panel').addEventListener(ev, () => { if (document.activeElement === q) q.blur(); }, { passive: true });
@@ -556,6 +565,7 @@ $('#pickbar button').addEventListener('click', () => { endPick(); render(); });
 // ================================================================== views
 function go(view, { push = true } = {}) {
   if (state.pick) endPick();
+  if (sheetTucked()) setSheet('');   // tucked away, then something new opens: show it
   state.view = view;
   if (push) {
     // A rig has its own address (/r/<id>: a real page, so it can be shared and found by search);
@@ -1586,7 +1596,9 @@ function showSupporter() {
       <button type="button" class="sb-close" data-sb-close aria-label="Close this bar">✕</button>`;
     document.body.prepend(bar);
     bar.querySelector('[data-sb-signup]').addEventListener('click', () => { hideKeyboard(); go({ type: 'signup' }); });
-    bar.querySelector('[data-sb-close]').addEventListener('click', () => { localStorage.setItem(BAR_KEY, new Date().toISOString()); showSupporter(); render(); });
+    const closeBar = () => { localStorage.setItem(BAR_KEY, new Date().toISOString()); showSupporter(); render(); };
+    bar.querySelector('[data-sb-close]').addEventListener('click', closeBar);
+    flickAway(bar, closeBar, { dirs: ['up', 'left', 'right'] });   // one flick and it's gone, same as ✕
   }
   if (!want && bar) bar.remove();
   document.body.classList.toggle('has-bar', want);
@@ -1698,7 +1710,7 @@ function renderPro(v) {
         : `<div class="note">Pro isn’t for sale yet.${supporter()?.on ? ' Get launch news and you’ll hear when it is.' : ''}</div>
         ${supporter()?.on && !signedUp() ? '<div class="actions"><button class="btn wide" data-signup-open>📬 Get GoToRig launch news</button></div>' : ''}`}
       ${pro.keys ? `<form class="signup" data-pro-form novalidate>
-        <label class="field">Have a Pro key?<input name="key" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="GTR-…" value="${esc(v.key || '')}"></label>
+        <label class="field">Have a Pro key?<input name="key" data-nomic autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" placeholder="GTR-…" value="${esc(v.key || '')}"></label>
         <button class="btn wide" type="submit">Use this key</button></form>` : ''}`}
     ${tipCfg() ? '<p class="tiplink"><a href="/#tip" data-tip-open>Leave a tip</a></p>' : ''}
     ${footer()}
@@ -1800,7 +1812,9 @@ function renderPrivacy() {
     <h3>On your phone</h3>
     <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy unless you turn on email backup.
       Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
-      A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
+      A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.
+      The 🎤 in text boxes uses your phone’s own speech to text (which, as with the keyboard’s mic, may send the sound to Google or
+      Apple to turn it into words); the words go into the box on your phone, and GoToRig gets only what you then send, as with typing.</p>
     <h3>What GoToRig keeps</h3>
     <p>If you sign up for news: your email address and the date, used only for GoToRig news, never shared or sold.
       If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
@@ -2010,7 +2024,7 @@ function gotFix(pos) {
 const ask = $('#ask');
 function showAsk(html, onClose = null) {
   ask.innerHTML = `<button class="ask-x" data-ask-close aria-label="Close">×</button>${html}`;
-  ask.hidden = false;
+  ask.hidden = false; delete ask.dataset.typed;
   ask.onclose = onClose;
   ask.querySelector('[data-ask-close]').addEventListener('click', () => hideAsk(true));
 }
@@ -2019,6 +2033,14 @@ function hideAsk(closed = false) {
   ask.hidden = true; ask.innerHTML = ''; ask.onclose = null;
   if (closed) cb?.();
 }
+// Every card (check-in, directions, "Were the directions right?") gets out of the way easily: one flick up
+// or sideways sends it off, a tap outside closes it, same as ×. Once something is typed in it, a stray tap
+// on the map won't throw that away (the flick and × still close it). While placing a site on the map the
+// map taps are the point, so they don't close anything. Nor does one while a search is running (that would
+// cancel it): swipe it or press × for that.
+ask.addEventListener('input', () => { ask.dataset.typed = '1'; });
+flickAway(ask, () => hideAsk(true));
+tapOutside(ask, () => hideAsk(true), { when: () => !state.pick && !ask.dataset.typed && !ask.querySelector('[data-dir-say]'), ignore: [$('#toast'), $('#pickbar')] });
 const placeLabel = (lat, lon) => { const w = describePoint(lat, lon); return w.dls ? formatDLS(w.dls) : w.nts ? formatNTS(w.nts) : ''; };
 
 // ================================================================== site check-ins
@@ -2254,7 +2276,8 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
 
   dirBusy = true;
   const t0 = Date.now();
-  const say = (msg) => showAsk(`<div class="ask-q">Finding the site…</div><div class="ask-sub" data-dir-say>${esc(msg)}</div>`, () => { dirBusy = false; });
+  let closed = false;   // they closed the card (×, a flick): stop, and don't pop anything else up
+  const say = (msg) => showAsk(`<div class="ask-q">Finding the site…</div><div class="ask-sub" data-dir-say>${esc(msg)}</div>`, () => { dirBusy = false; closed = true; });
   let tick2 = 0, busyNote = '';
   try {
     const here = state.me ? [state.me.lat, state.me.lon] : [map.getCenter().lat, map.getCenter().lng];
@@ -2278,6 +2301,7 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
     dirBusy = false; hideAsk();
     saveFoundSite(text, steps, ans, r, r.end, true);
   } catch (err) {
+    if (closed) return;
     showAsk(`<div class="ask-q">Couldn’t find the site</div><div class="ask-sub">${esc(err.busy
       ? 'The free road map server is busy right now, even after trying 3 times. Your directions are still in the search bar, so try again in a minute.'
       : err.message || 'Check your signal and try again.')}</div>

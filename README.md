@@ -117,6 +117,15 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   runs only when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` are set.
 - **Refresh data**: fetches the newest published `rigs.json` and app version. Browsers can't fetch the regulators' files directly
   (no CORS), so new data appears after the next publish.
+- **Talk instead of type** (`public/dictate.js`): a mic button in every free-text box (search, site name and notes,
+  route steps, the cards, the forms). Tap it and talk; the words go in after what is already typed, and the app treats
+  them like typing. It uses the phone's own speech to text (free), so the sound goes to whoever runs that (Google on
+  Android, Apple on iPhone), as with the keyboard's mic. Phones without it get no button; typing always works. Boxes
+  for emails, codes, numbers and the Pro key get no mic (mark one `data-nomic` to leave it out).
+- **Pop-ups that get out of the way** (`public/flick.js`): every card (check-in, directions, "Were the directions
+  right?") flicks away up or sideways and closes with a tap outside it, same as ×. Once something is typed in a card a
+  stray tap won't throw it away, and a running search isn't cancelled by a map tap. The sign-up strip flicks away too.
+  The bottom panel flicks down to just its handle; tap or drag the handle to bring it back.
 
 ## How it works
 
@@ -133,6 +142,8 @@ public/            static site (no framework, no build step)
   offline.js       map tiles along a route, saved for offline
   drive.js         Lease road view: GPS fixes -> recorded drive (encoded polyline), trip odometer, next turn
   checkin.js       site check-ins: status rules (3 phones, 10 days), stopped-near-a-site, note cleaning
+  dictate.js       talk instead of type: a mic in every text box (the phone's own speech to text)
+  flick.js         pop-ups that flick away or close with a tap outside
   restore.js       back up with email: what's backed up, cleaned; email and code checks
   fresh.js         freshness score and "probably moved"
   aliases.js       road, rig and operator nicknames (built-in + from the server)
@@ -150,6 +161,7 @@ test/server.test.mjs    freshness, aliases, the server with no database (fallbac
 test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
+test/ux.test.mjs        which boxes get a mic, spoken words into a box, what counts as a flick or a tap
 test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
 test/dirsearch.test.mjs finding a site from directions: shorthand, miles, reversed sheets, named roads first, km from the
                         highway turn (fixture: OSM roads west of Grande Prairie along Hwy 43), frontage roads, the Road 219
