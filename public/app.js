@@ -15,6 +15,7 @@ import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
+import { loadWatch, saveWatch, watchStamp, watchMove, watchMoves, mergeWatch } from './rigwatch.js';
 import { cleanEmail, cleanCode, maskEmail, makePayload, cleanPayload } from './restore.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
 import {
@@ -34,7 +35,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const state = {
   rigs: [], byId: new Map(), index: [], meta: null, me: null, filter: 'all', view: { type: 'list' }, gridReady: false,
-  sites: loadSites(), pick: null,
+  sites: loadSites(), watch: loadWatch(), pick: null,
 };
 
 // ================================================================== map
@@ -296,12 +297,13 @@ async function loadData() {
 let announced = '';
 function announceMoves() {
   if (locked('alerts')) return;
-  const moves = rigMoves(state.sites, state.byId);
-  const key = moves.map((m) => m.site.id + m.rig.date).join();
-  if (!moves.length || key === announced) return;
+  const moves = rigMoves(state.sites, state.byId), follows = watchMoves(state.watch, state.byId);
+  const key = moves.map((m) => m.site.id + m.rig.date).concat(follows.map((m) => m.w.id + m.rig.date)).join();
+  if ((!moves.length && !follows.length) || key === announced) return;
   announced = key;
-  toast(moves.length === 1 ? `${moves[0].rig.name} has moved to a new well (${moves[0].rig.loc || 'new spot'}). Open My sites to see it.`
-    : `${moves.length} of your saved rigs have moved. Open My sites to see them.`, 7000);
+  const all = [...follows.map((m) => m.rig), ...moves.map((m) => m.rig)];
+  toast(all.length === 1 ? `${all[0].name} is at a new site (${all[0].loc || 'new spot'}). Open My sites to see it.`
+    : `${all.length} of your rigs have moved. Open My sites to see them.`, 7000);
 }
 // Back online, or back to the app after a while: get the newest data without being asked.
 let lastSync = Date.now();
@@ -450,6 +452,14 @@ function persist() {
   markDirty();   // email backup, if this phone is linked
 }
 function touch(site) { site.updated = Date.now(); persist(); }
+/** Rigs you follow: saved on this phone (and in the email backup, if linked). */
+function persistWatch() {
+  if (!saveWatch(state.watch)) toast('Could not save: this browser’s storage is full or blocked', 4000);
+  markDirty();
+}
+const watching = (id) => state.watch.find((w) => w.id === id);
+/** Every "your rig moved" there is: saved sites whose rig went to a new well, and followed rigs at a new site. */
+const moveCount = () => (locked('alerts') ? 0 : rigMoves(state.sites, state.byId).length + watchMoves(state.watch, state.byId).length);
 function addSite(fields) {
   const s = cleanSite({ id: newId(), ...fields, updated: Date.now() });
   state.sites.push(s);
@@ -618,7 +628,7 @@ function renderList() {
   }
   if (!text) {
     html += `<div class="toprow">
-      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = locked('alerts') ? 0 : rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
+      <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = moveCount(); return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
       <button class="btn small" data-refresh>${REFRESH_ICON} Refresh data</button></div>`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
@@ -744,6 +754,24 @@ async function bindCorrection(onSend, onCancel) {
   if (id != null) form.dataset.ts = id;
 }
 
+/** Follow a rig: a button, or "Following" with a way to stop; when it's at a new site since you last looked, says so. */
+function watchNote(r) {
+  const w = watching(r.id);
+  if (!w) return `<div class="actions"><button class="btn" ${locked('alerts') ? 'data-pro-open' : 'data-watch'}>🔔 Follow this rig${locked('alerts') ? ` ${PRO_TAG}` : ''}</button></div>`;
+  const mv = !locked('alerts') && watchMove(w, r);
+  if (mv) return `<div class="note moved">🔔 New site since you last looked. It was at <b>${esc(w.loc || 'its old spot')}</b> (${ago(w.date)}), now
+    <b>${esc(r.loc || 'a new spot')}</b>, ${fmtKm(mv.km)} away. <button class="btn small" data-watch-ok>Got it</button></div>`;
+  return `<div class="note follow">🔔 Following. When it shows up at a new site, GoToRig says so here and in My sites. <button class="linkbtn" data-unwatch>Stop following</button></div>`;
+}
+function bindWatch(r) {
+  on('[data-watch]', 'click', () => {
+    state.watch = [watchStamp(r), ...state.watch.filter((w) => w.id !== r.id)].slice(0, 50);
+    persistWatch(); render();
+    toast(state.watch.length >= 50 ? 'Following (that’s the most: 50 rigs)' : 'Following. Open GoToRig now and then to hear when it moves.', 4000);
+  });
+  on('[data-watch-ok]', 'click', () => { state.watch = state.watch.map((w) => (w.id === r.id ? watchStamp(r) : w)); persistWatch(); render(); });
+  on('[data-unwatch]', 'click', () => { state.watch = state.watch.filter((w) => w.id !== r.id); persistWatch(); render(); });
+}
 function renderRig(r) {
   if (!r) return go({ type: 'list' }, { push: false });
   const f = freshness(r.date);
@@ -764,7 +792,7 @@ function renderRig(r) {
     <h2>${esc(r.name)}</h2>
     <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
     <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : r.acc === 'pad' ? 'Pad of its last well' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
+    ${watchNote(r)}${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
     ${actionButtons(p, r.loc || '')}
     ${state.server ? (state.view.fix ? correctionForm(`<div class="note">Send this as ${esc(r.name)}’s real spot: <b>${state.view.fix.lat.toFixed(5)}, ${state.view.fix.lon.toFixed(5)}</b></div>
       <label class="field">Anything to add? (optional)<input name="note" maxlength="300" placeholder="e.g. lease is on the north side of the road"></label>`)
@@ -792,6 +820,7 @@ function renderRig(r) {
     notes: `Well: ${r.well}${r.licence ? `\nLicence: ${r.licence}` : ''}${r.wa ? `\nWA: ${r.wa}` : ''}`,
   });
   on('[data-fix-rig]', 'click', () => startRigPick(r));
+  bindWatch(r);
   const fix = state.view.fix;
   if (fix) L.circleMarker([fix.lat, fix.lon], { radius: 12, color: '#36d07c', weight: 3, fillOpacity: 0.3, interactive: false }).addTo(focusLayer);
   bindCorrection((form) => sendCorrection(form, { kind: 'rig-location', rigId: r.id, lat: fix.lat, lon: fix.lon, note: form.note.value },
@@ -979,6 +1008,7 @@ function renderSites() {
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
     <h2>My sites</h2>
+    ${watchList()}
     <div class="meta"><span>${list.length} saved on this phone${state.me ? ' · nearest first' : ''}</span></div>
     ${list.length ? `<ul class="list">${list.map((s) => {
     const d = state.me ? distKm(state.me, s) : null;
@@ -1000,11 +1030,26 @@ function renderSites() {
   </div>`;
   on('[data-back]', 'click', () => go({ type: 'list' }));
   on('[data-site]', 'click', (b) => go({ type: 'site', id: b.dataset.site }));
+  bindRigItems();
   on('[data-export]', 'click', exportSites);
   on('[data-import]', 'click', () => panel().querySelector('[data-file]').click());
   on('[data-file]', 'change', (input) => importSites(input.files[0]));
   bindBackup();
   if (list.length) fitPoints(list.map((s) => [s.lat, s.lon]), 12);
+}
+
+/** "Rigs you follow" at the top of My sites: where each is now, and which have moved since you last looked. */
+function watchList() {
+  if (!state.watch.length) return '';
+  const rows = state.watch.map((w) => {
+    const r = state.byId.get(w.id), mv = !locked('alerts') && watchMove(w, r);
+    const d = r && state.me ? distKm(state.me, r) : null;
+    return `<li><button class="item" data-rig="${esc(w.id)}"><span class="star" aria-hidden="true">🔔</span>
+      <span class="main"><div class="title">${esc(r?.name || w.name)}${mv ? ' <span class="tag">new site</span>' : ''}</div>
+      <div class="sub">${r ? `${esc(r.loc || '')}${mv ? ` · was ${esc(w.loc || 'elsewhere')}, ${fmtKm(mv.km)} away` : ''}` : 'No recent reports for this rig'}</div></span>
+      <span class="side">${d != null ? `<b>${fmtKm(d)}</b>${bearing(state.me, r)}` : r ? ago(r.date) : ''}</span></button></li>`;
+  }).join('');
+  return `<h3>Rigs you follow</h3><ul class="list">${rows}</ul>`;
 }
 
 function exportSites() {
@@ -1806,6 +1851,7 @@ function renderPrivacy() {
     <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
     <h3>On your phone</h3>
     <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy unless you turn on email backup.
+      Rigs you follow are a list on your phone too: GoToRig checks them against the public rig data it already loads.
       Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
       A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
@@ -2318,7 +2364,7 @@ const BACKUP_KEY = 'gotorig-backup-v1';   // { token, email (masked), version, a
 const backupState = () => { try { return JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); } catch { return null; } };
 const setBackupState = (b) => { try { b ? localStorage.setItem(BACKUP_KEY, JSON.stringify(b)) : localStorage.removeItem(BACKUP_KEY); } catch { /* blocked */ } };
 const backupOn = () => !!state.config?.restore;
-const myPayload = () => makePayload(state.sites, layersOn, localStorage.getItem('rigs-base') === 'sat' ? 'sat' : 'map');
+const myPayload = () => makePayload(state.sites, layersOn, localStorage.getItem('rigs-base') === 'sat' ? 'sat' : 'map', state.watch);
 // Called from persist(), setLayer() and the base-map buttons. Hoisted, and reads storage directly,
 // because those run while the app is still starting up.
 function markDirty() {
@@ -2341,6 +2387,8 @@ function applyBackup(data, { layers = false } = {}) {
   if (!d) return 0;
   const { list, added, updated } = mergeSites(state.sites, d.sites);
   if (added || updated) { state.sites = list; saveSites(state.sites); drawSites(); }
+  const wm = mergeWatch(state.watch, d.watch);
+  if (wm.added || wm.updated) { state.watch = wm.list; saveWatch(state.watch); }
   if (layers) {
     for (const k of LAYERS) if (typeof d.layers[k] === 'boolean' && d.layers[k] !== layersOn[k]) setLayer(k, d.layers[k]);
     if ((localStorage.getItem('rigs-base') || 'map') !== d.base) document.querySelector(`[data-base="${d.base}"]`)?.click();
@@ -2369,7 +2417,7 @@ window.addEventListener('online', () => syncBackup());
 
 /** A code or link worked: this phone is linked. Bring in any saved copy, then send the merged one. */
 async function linked(r, email) {
-  const had = r.data?.sites?.length ? applyBackup(r.data, { layers: true }) : 0;
+  const had = r.data?.sites?.length || r.data?.watch?.length ? applyBackup(r.data, { layers: true }) : 0;
   setBackupState({ token: r.token, email: email ? maskEmail(email) : '', version: r.version, at: 0, dirty: true });
   state.backupAsk = null;
   await syncBackup({ force: true });

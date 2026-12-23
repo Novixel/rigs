@@ -5,6 +5,7 @@
 // a copy on GoToRig's server so a new phone can get it back with a code or link sent to that email.
 import { cleanSite } from './sites.js';
 import { LAYERS } from './layers.js';
+import { cleanWatchList } from './rigwatch.js';
 
 export const PAYLOAD_VERSION = 1;
 export const MAX_BYTES = 1_000_000;        // a backup this big holds hundreds of sites with recorded drives
@@ -39,10 +40,10 @@ export function cleanPayload(p) {
   const sites = p.sites.slice(0, MAX_SITES).map(cleanSite).filter(Boolean);
   const layers = {};
   if (p.layers && typeof p.layers === 'object') for (const k of LAYERS) if (typeof p.layers[k] === 'boolean') layers[k] = p.layers[k];
-  return { v: PAYLOAD_VERSION, sites, layers, base: p.base === 'sat' ? 'sat' : 'map' };
+  return { v: PAYLOAD_VERSION, sites, layers, base: p.base === 'sat' ? 'sat' : 'map', watch: cleanWatchList(p.watch) };
 }
 
 /** The phone's own data as a backup. */
-export function makePayload(sites, layers, base) {
-  return cleanPayload({ sites, layers, base });
+export function makePayload(sites, layers, base, watch = []) {
+  return cleanPayload({ sites, layers, base, watch });
 }
