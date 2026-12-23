@@ -3,7 +3,7 @@
 // last copy works with no signal; visited map tiles are kept for the field, and routes saved
 // for offline keep their tiles in their own cache (offline.js). Saved sites and
 // routes live in localStorage and never need the network.
-const VERSION = 'v18';
+const VERSION = 'v25';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles-2', SAVED = 'rigs-saved-tiles'; // prefixed: novixel.ca is shared with other apps
 const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'fresh.js', 'aliases.js', 'abroads.js', 'alerts.js', 'offline.js', 'layers.js', 'bcroads.js', 'drive.js', 'checkin.js', 'deals.js', 'tip.js', 'restore.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/markercluster/leaflet.markercluster.js', 'vendor/markercluster/MarkerCluster.css', 'icons/icon.svg', 'icons/icon-192.png',
@@ -34,7 +34,7 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(fetch(req).catch(async () => (await (await caches.open(SHELL)).match('./')) || Response.error()));
   } else if (url.origin === location.origin) {
     e.respondWith(staleWhileRevalidate(req, SHELL));
-  } else if (/tile\.openstreetmap\.org|arcgisonline\.com|geospatial\.alberta\.ca\/.*\/export/.test(req.url)) {
+  } else if (/tile\.openstreetmap\.org|arcgisonline\.com|geospatial\.alberta\.ca\/.*\/export|bc-er\.ca\/.*\/GRID_EXT\/MapServer\/export/.test(req.url)) {
     e.respondWith(tile(req));
   }
 });

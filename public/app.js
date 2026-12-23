@@ -71,7 +71,14 @@ const ExportLayer = L.TileLayer.extend({
     return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}${this.options.dynamicLayers ? '&dynamicLayers=' + encodeURIComponent(this.options.dynamicLayers) : ''}${this.options.dpi ? '&dpi=' + 96 * px / 256 : ''}&f=image`;
   },
 });
-const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' });
+const abGrid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats',
+  bounds: AB_BOUNDS, keep: touchesAB, attribution: 'ATS grid © Government of Alberta' });
+// BC's half: the BC Energy Regulator's grid service. In the Peace River Block it draws the same township /
+// section / quarter grid as Alberta (W6M); elsewhere in BC, the NTS grid (map sheets, blocks A–L, units 1–100).
+const BC_GRID = 'https://geoweb-ags.bc-er.ca/arcgis/rest/services/REFERENCE/GRID_EXT/MapServer';
+const bcGrid = new ExportLayer('', { service: BC_GRID, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats',
+  bounds: BC_BOUNDS, keep: touchesBC, attribution: 'BC grid © BC Energy Regulator (BCER Open Data Licence)' });
+const grid = L.layerGroup([abGrid, bcGrid]);
 // Lease roads, the ones OpenStreetMap is missing: Alberta's access and facility roads, and the BC
 // Energy Regulator's oil and gas road permits, drawn in Alberta's colours (layers.js).
 const abRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
@@ -125,7 +132,7 @@ $('#layers-open').addEventListener('click', () => (state.view.type === 'layers' 
 // fuel and places to stay (OpenStreetMap, from GoToRig's server by map square). Chosen in "Map
 // layers" (the Layers button), remembered on this phone.
 const layersOn = loadLayers(localStorage);
-const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
+const NAMES = { grid: 'The LSD / NTS grid', roads: 'Lease roads', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
 const POI_LAYERS = ['stay', 'stop', 'fuel'];   // drawn in this order (fuel on top)
 const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
 const poiLayer = L.layerGroup().addTo(map);
@@ -137,7 +144,8 @@ function setLayer(k, on, { tell = false } = {}) {
   saveLayers(localStorage, layersOn);
   const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
   if (tile) on ? tile.addTo(map) : map.removeLayer(tile);
-  if (k === 'grid') grid.bringToFront?.();
+  if (k === 'grid') grid.eachLayer((l) => l.bringToFront?.());
+  if (k === 'grid') gridHint();
   if (POI_LAYERS.includes(k) || k === 'wells') drawPois();
   $('#layers-open').classList.toggle('on', LAYERS.some((x) => x !== 'grid' && layersOn[x]));
   if (tell && on && map.getZoom() < MIN_ZOOM[k]) toast(`${NAMES[k]} show from closer in. Zoom in on an area.`, 3000);
@@ -240,7 +248,61 @@ const setSheet = (mode) => {
   sheet.classList.toggle('full', mode === 'full'); sheet.classList.toggle('mini', mode === 'mini');
   document.body.classList.toggle('sheet-mini', mode === 'mini');   // keeps the map attribution just above the sheet
 };
-$('#handle').addEventListener('click', () => setSheet(sheet.classList.contains('full') ? 'mini' : sheet.classList.contains('mini') ? '' : 'full'));
+let sheetDragged = 0;   // when the last drag ended, so the tap that ends it doesn't also toggle
+$('#handle').addEventListener('click', () => {
+  if (Date.now() - sheetDragged < 400) return;
+  setSheet(sheet.classList.contains('full') ? 'mini' : sheet.classList.contains('mini') ? '' : 'full');
+});
+// Slide the panel with a finger: drag its handle, or drag the list down once it's scrolled to the top.
+// It follows the finger, then settles on the nearest of small / half / tall (a quick flick goes one step).
+(() => {
+  const phone = () => !matchMedia('(min-width: 820px)').matches && !document.body.classList.contains('kb-open');
+  const steps = () => [128, innerHeight * 0.46, innerHeight - 76];
+  const modes = ['mini', '', 'full'];
+  let drag = null;
+  const begin = (y) => { drag = { y0: y, h0: sheet.getBoundingClientRect().height, y, t: performance.now(), v: 0, on: false }; };
+  const move = (y) => {
+    if (!drag) return false;
+    const now = performance.now();
+    drag.v = (y - drag.y) / Math.max(1, now - drag.t); drag.y = y; drag.t = now;
+    if (!drag.on && Math.abs(y - drag.y0) < 6) return false;
+    if (!drag.on) { drag.on = true; sheet.style.transition = 'none'; }
+    const s = steps();
+    sheet.style.maxHeight = Math.round(Math.min(s[2], Math.max(80, drag.h0 - (y - drag.y0)))) + 'px';
+    return true;
+  };
+  const end = () => {
+    const d = drag; drag = null;
+    if (!d?.on) return;
+    const h = sheet.getBoundingClientRect().height, s = steps();
+    let i = s.reduce((best, x, k) => (Math.abs(x - h) < Math.abs(s[best] - h) ? k : best), 0);
+    const cur = modes.indexOf(sheet.classList.contains('full') ? 'full' : sheet.classList.contains('mini') ? 'mini' : '');
+    if (d.v > 0.6) i = Math.min(i, Math.max(0, cur - 1));         // flicked down
+    else if (d.v < -0.6) i = Math.max(i, Math.min(2, cur + 1));   // flicked up
+    sheet.style.transition = ''; sheet.style.maxHeight = '';
+    setSheet(modes[i]);
+    sheetDragged = Date.now();
+  };
+  const handle = $('#handle'), panelEl = $('#panel');
+  handle.addEventListener('pointerdown', (e) => { if (!phone()) return; handle.setPointerCapture?.(e.pointerId); begin(e.clientY); });
+  handle.addEventListener('pointermove', (e) => { if (drag) move(e.clientY); });
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  // The list itself: only a downward drag that starts with the list at its top moves the panel.
+  panelEl.addEventListener('touchstart', (e) => {
+    if (!phone() || e.touches.length !== 1 || panelEl.scrollTop > 0) return;
+    if (e.target.closest('input, textarea, select, .leaflet-container')) return;
+    begin(e.touches[0].clientY);
+  }, { passive: true });
+  panelEl.addEventListener('touchmove', (e) => {
+    if (!drag) return;
+    const y = e.touches[0].clientY;
+    if (!drag.on && y < drag.y0) { drag = null; return; }   // scrolling the list up: leave it be
+    if (move(y) && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  panelEl.addEventListener('touchend', end);
+  panelEl.addEventListener('touchcancel', end);
+})();
 
 // ================================================================== data
 function applyRigs(data) {
@@ -374,6 +436,9 @@ function drawRigs(list = shown) {
   rigLayer.addLayers ? rigLayer.addLayers(markers) : markers.forEach((m) => rigLayer.addLayer(m));
 }
 let lastLabelState = false;
+// The grid can't be drawn further out than zoom 9 (Alberta's service draws nothing): say so, quietly, when it's close.
+function gridHint() { const z = map.getZoom(); $('#grid-hint').hidden = !layersOn.grid || z < 7 || z >= MIN_ZOOM.grid; }
+map.on('zoomend', gridHint);
 map.on('zoomend', () => { const l = map.getZoom() >= 10; if (l !== lastLabelState) { lastLabelState = l; drawRigs(); drawSites(); } });
 
 const isVisible = (r) => { const f = state.filter; return f === 'all' || (f === 'AB' || f === 'BC' ? r.prov === f : r.contractor === f); };
@@ -879,7 +944,7 @@ function poiCard(p) {
 
 // ---------------------------------------------------------------- Map layers
 const LAYER_INFO = {
-  grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
+  grid: ['Land grid (LSD / NTS)', 'Alberta’s townships, sections and LSDs; in BC, the Peace River Block’s townships, sections and quarters, and the NTS grid (map sheet, block, unit) everywhere else. Shows from zoom 9 in.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
   roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
   wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
   fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
@@ -1433,8 +1498,8 @@ async function offlineRoute(s, btn) {
   const street = tiles({ spots }).map(OSM_TILE);
   const ab = spots.some(([la, lo]) => inAlberta(la, lo)), bc = spots.some(([la, lo]) => inBC(la, lo));
   const roadsOn = layersOn.roads || map.hasLayer(leaseRoads);
-  const extra = ab || (bc && roadsOn) ? tiles({ zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
-    ...(ab ? [grid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
+  const extra = ab || bc ? tiles({ zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
+    ...(ab ? [abGrid.getTileUrl(t)] : []), ...(bc ? [bcGrid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
   let urls = [...street, ...extra];
   if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
   btn.disabled = true;
