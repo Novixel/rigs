@@ -141,6 +141,40 @@ create table if not exists admin_keys (             -- passkeys allowed to use a
   created_at  timestamptz not null default now(),
   last_used   timestamptz
 );
+create table if not exists ideas (                 -- feature ideas sent with a tip (server/money.mjs); read in the ops logs
+  id          serial primary key,
+  ref         text not null unique,           -- also on the tip link, to match a tip to its idea
+  idea        text not null,
+  created_at  timestamptz not null default now()
+);
+-- back up with email, no account (server/restore.mjs): a keyed hash of the email, never the address
+create table if not exists restore_backups (
+  id          serial primary key,
+  email_hash  text not null unique,
+  data        jsonb,                          -- { v, sites, layers, base } (public/restore.js)
+  version     integer not null default 0,     -- +1 on every save, so two phones don't overwrite each other unseen
+  bytes       integer not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  used_at     timestamptz not null default now()  -- last save or restore; deleted after 2 years without one
+);
+create table if not exists restore_phones (      -- linked phones: a hash of each phone's own key
+  token_hash  text primary key,
+  backup_id   integer not null references restore_backups (id) on delete cascade,
+  created_at  timestamptz not null default now(),
+  last_seen   timestamptz not null default now()
+);
+create table if not exists restore_codes (       -- emailed codes and links (hashes), good for 30 minutes
+  id          serial primary key,
+  email_hash  text not null,
+  code_hash   text not null,
+  link_hash   text not null unique,
+  expires_at  timestamptz not null,
+  tries       integer not null default 0,
+  used        boolean not null default false,
+  created_at  timestamptz not null default now()
+);
+create index if not exists restore_codes_email on restore_codes (email_hash, created_at desc);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,
@@ -229,6 +263,17 @@ export async function lastRuns(n = 5) {
 /** Store a sign-up. Resolves to true when new, false when the address was already on the list. */
 export async function addSignup(email) {
   return (await db().query('insert into signups (email) values ($1) on conflict (email) do nothing returning email', [email])).rowCount === 1;
+}
+
+/** Store a feature idea sent with a tip. Resolves to true when new (a reference is only used once). */
+export async function addIdea(ref, idea) {
+  return (await db().query('insert into ideas (ref, idea) values ($1, $2) on conflict (ref) do nothing', [ref, idea])).rowCount === 1;
+}
+/** The latest ideas, newest first (for the ops job). */
+export async function recentIdeas(n = 30) {
+  const p = db();
+  if (!p) return [];
+  return (await p.query('select id, ref, idea, created_at from ideas order by id desc limit $1', [n])).rows;
 }
 
 export async function addSuggestion(x) {

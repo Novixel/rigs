@@ -64,6 +64,10 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   out as unsure. Sites show a ring on the map (orange drilling, blue completion, dashed while unconfirmed) and a line in the
   rig, site or place card. A phone is told apart only by a random id it makes (kept as a hash); its location isn't kept.
   Notes are public, with links, emails and phone numbers taken out; the ops job lists them, and `OPS_HIDE_NOTES` takes one down.
+- **Back up with email** (My sites; `public/restore.js`, `server/restore.mjs`, `server/mail.mjs`): no account and no
+  password. Type an email, get a 6-digit code and a link (Resend), use either, and this phone is linked. A linked phone
+  sends its saved sites (routes, notes, recorded drives) and map layer choices a few seconds after they change. On a new
+  phone, do the same and everything comes back. Details below.
 - **Map layers** (the **Layers** button, `public/layers.js`): tick what to show over the rigs. All off except the grid; choices
   are kept on the phone. Sources and licences: `docs/RESEARCH.md`.
   - **Lease roads**: the Government of Alberta's access and facility roads and the BC Energy Regulator's oil and gas road
@@ -102,6 +106,7 @@ public/            static site (no framework, no build step)
   offline.js       map tiles along a route, saved for offline
   drive.js         Lease road view: GPS fixes -> recorded drive (encoded polyline), trip odometer, next turn
   checkin.js       site check-ins: status rules (3 phones, 10 days), stopped-near-a-site, note cleaning
+  restore.js       back up with email: what's backed up, cleaned; email and code checks
   fresh.js         freshness score and "probably moved"
   aliases.js       road, rig and operator nicknames (built-in + from the server)
   vendor/          Leaflet 1.9.4, Leaflet.markercluster 1.5.3 (both MIT)
@@ -118,6 +123,7 @@ test/server.test.mjs    freshness, aliases, the server with no database (fallbac
 test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
+test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
 test/follow.test.mjs    auto-pins on real roads (fixtures: OSM roads east of Dawson Creek, a real crew route to 16-18-077-10 W6;
                         south of Grande Prairie, crew routes to Excalibur 11 and Ensign 879, fetched with the app's own queries)
 ```
@@ -229,6 +235,41 @@ to steal. Anything else sent to the editor's addresses gets a plain 404.
 - `ADMIN_ORIGIN` (default `https://gotorig.ca`): where passkeys work. A passkey made on gotorig.ca works only there.
 - Kept per passkey: its id, public key, counter, and when it was added and last used. No name, email or phone number.
 
+### Back up with email (off until set up)
+
+Everything stays on the phone as before. The email only links a copy on the server, so a new phone can get it back.
+
+1. My sites → **Back up with email** → type an email → **Send me a code**. The email (from Resend) has a 6-digit code and
+   a link, good once for 30 minutes. Type the code or tap the link on that phone. On an iPhone with GoToRig on the home
+   screen, type the code: links open in Safari, which keeps its own storage.
+2. The phone is linked: it sends its saved sites (with routes, notes and recorded drives), the map layers ticked on and the
+   base map, 8 seconds after any change, and again when it gets signal back. Only the newest copy is kept (1 MB at most).
+3. On a new phone, do the same with the same email. The copy comes back, sites merge (the newer edit of each wins), the
+   map layers are set the same, and that phone is linked too. If two linked phones save at once, the second one merges
+   the first one's copy before saving, so neither loses sites. A site deleted on one phone can come back that way.
+4. **Stop and delete the backup** (My sites) deletes the copy and unlinks every phone on it. The sites stay on the phone.
+
+What the server keeps: the copy, and an HMAC of the email (with `RESTORE_SECRET`), never the address. The address is
+used to send the code at the moment it's typed, and that's all. Codes, links and phone keys are stored as hashes.
+Limits: 5 codes a day per email, 5 wrong tries per code, and per connection 10 code requests, 30 checks and 600 saves
+a day. The ops job deletes used-up codes and any backup nobody has saved or restored for 2 years. Backups are in the
+daily database backup.
+
+Web service variables (it's off until all are set and the database is up):
+
+| Variable | What it does |
+| --- | --- |
+| `RESEND_API_KEY` | Resend's API key (`re_…`). Set it in Railway only, never in the repo |
+| `RESTORE_SECRET` | 16+ random characters for the email hashes. **Changing it orphans every backup** |
+| `MAIL_FROM` | Who it's from, default `GoToRig <backup@gotorig.ca>`. The domain must be verified in Resend |
+| `MAIL_REPLY_TO` | Where replies go, default `novixel@novixel.ca` |
+
+To check an email arrives and looks right: `RESEND_API_KEY=re_… node scripts/send-test-restore-email.mjs you@example.ca`
+(a made-up code, so its link can't link a phone).
+
+Email only: there is no text-message option. SMS costs money for every message (with a service like Twilio, around a cent a text plus
+a monthly phone number).
+
 ### The launch supporter bar (on)
 
 For the launch there's a slim bar across the very top: "GoToRig is free. Be one of the first to hear when it launches",
@@ -247,6 +288,67 @@ nothing, and it hides while the keyboard is up. Closing it is remembered on that
   The sign-up page promises that a reply to any email gets someone removed.
 - Sign-ups are limited to 6 a day per connection (counted in memory with a salted hash, never stored) and use the same
   bot check as corrections when Turnstile is set up.
+
+### GoToRig Pro, tips and local deal spots (all off)
+
+The two money ideas from the rig-app comparison are built in but **off**. Rig search, LSD/NTS lookup, Navigate and
+My sites stay free whatever is set (`server/money.mjs`, `public/deals.js`). Nothing takes payments, and nothing tracks.
+
+**GoToRig Pro** is paid once, with no subscription. It takes the ads off (the ad slot, deal spots and the Railway card,
+plus the launch-news bar) and opens every extra listed in `PRO_FEATURES`. Web service variables:
+
+| Variable | What it does |
+| --- | --- |
+| `PRO_ENABLED=on` | Shows the Pro page (`gotorig.ca/#pro`) and a small "GoToRig Pro" link in the footer |
+| `PRO_PRICE` | The one-time price shown, CAD. **14.99 when unset: a placeholder, no price has been decided** |
+| `PRO_CHECKOUT_URL` | The "Get Pro" button, e.g. a Stripe Payment Link (one-time price). Unset: the page says Pro isn't for sale yet |
+| `PRO_FEATURES` | Which extras need Pro: any of `offline,alerts,cards,roads`. **Empty by default, so turning Pro on takes nothing away** |
+| `PRO_SECRET` | Signs Pro keys (16+ characters). The ops service needs the same value |
+| `PRO_REVOKED` | Key ids to stop accepting (after a refund, or a key posted online) |
+
+The extras: `offline` (save a route's map for no signal), `alerts` (rig-move alerts), `cards` (sending a site card;
+opening one someone sent stays free), `roads` (the Lease roads map layer; the route follower still uses the roads for
+everyone). A locked extra shows a small "Pro" tag that opens the Pro page. It's never a pop-up.
+
+There are no accounts. Someone pays through the checkout link, and you send them a Pro key:
+1. Set ops' `OPS_PRO_ISSUE=1` (how many keys), then ops → Run now.
+2. Copy the key and its link from ops' logs (`GTR-…`), and clear `OPS_PRO_ISSUE`.
+3. Email the link: `https://gotorig.ca/#pro=GTR-…` turns Pro on with one tap.
+
+Keys never run out, and the same key works on a new phone. The phone checks the key once (`POST /api/pro/check`),
+remembers it, and checks again about once a week when online, so a key added to `PRO_REVOKED` stops working.
+Only wrong keys count toward a limit of 10 a day per connection, so a camp sharing one connection isn't locked out.
+A phone that has paid keeps Pro even if `PRO_ENABLED` is later turned off.
+
+**Tips** (any amount, with an optional feature idea). Deliberately hard to find: no bar, prompt or reminder, only a
+small "Leave a tip" link at the bottom of the Pro page, a "Tip" link in the footer's fine print, and `gotorig.ca/#tip`.
+
+- `TIP_URL` (web service): the tip link, e.g. a Stripe Payment Link set to "customers choose what to pay" with a
+  $1 minimum. Unset: no tip links anywhere.
+- The tip page has an optional box, "Something you'd like GoToRig to do?" (500 characters; links, emails and phone
+  numbers are taken out). Tapping "Tip GoToRig" sends the idea (`POST /api/ideas`, 10 a day per connection) and opens
+  the tip link. The idea is stored with a reference like `idea-k3x9q2ab`, which also goes on a Stripe link as
+  `client_reference_id`, so a tip and its idea can be matched in Stripe. An idea is saved even if the tip isn't finished.
+- Ideas are never shown in the app. The ops job prints the latest 30 in its logs, and they're in the daily backup.
+- `DONATE_URL` (the launch bar's ♥ Donate button) is separate and much more visible. Leave it unset to keep tipping quiet.
+
+**Local deal spots** ($49 to $99 per area per month, sold by hand). Web service variables:
+
+- `DEALS_ENABLED=on` shows them.
+- `DEALS_JSON` holds the deals, and can be changed in Railway without a deploy:
+  `[{"id":"gp-boots","area":"grande-prairie","category":"boots","shop":"Peace Country Boots","title":"20% off insulated boots","text":"This week, show the app at the till","link":"https://…","until":"2027-02-28"}]`
+  - `area`: one of the towns in `public/deals.js` (Grande Prairie, Dawson Creek, Fort St. John, Fort Nelson,
+    Peace River, High Level, Slave Lake, Whitecourt, Edson, Drayton Valley, Red Deer, Calgary, Medicine Hat,
+    Lloydminster, Bonnyville, Fort McMurray), each covering about 100 km.
+  - `category`: workwear, boots, tools, safety, tires, parts, fuel, hotel, camp or food.
+  - `link`: https, `tel:` or `mailto:`. `image` (optional) goes in `public/deals/`.
+  - `from` / `until` (optional) are dates.
+
+One card shows, marked "Sponsored · Deal near Grande Prairie", below a rig's details or at the bottom of the rig list.
+It is never on the map or the Navigate bar. When it shows, it takes the ad slot's place, so there's never more than one.
+The whole list comes down with the app's settings and the phone picks the deal for the area on its own screen, so
+nothing about where anyone is goes to the server or the shop. When an area has several deals, they take turns by day.
+There are no clicks or views to report to a shop, because none are counted.
 
 ### The ad slot (off)
 
