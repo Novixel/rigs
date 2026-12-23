@@ -28,6 +28,28 @@ export function queryTokens(text) {
     .map((t) => ALIASES[t] || t);
 }
 
+// ---------------------------------------------------------------- suggestions while typing
+// The one search bar also takes LSDs, NTS spots and pasted directions. Suggestions only show for
+// something that looks like a rig search; anything that looks like a location or directions waits for Go.
+const DIR_WORDS = /\b(turn|follow|then|past|head|straight|junction|jct|cattle\s*guard|keep\s+going|until|after)\b/i;
+const ROAD_WORDS = /\b(left|right|north|south|east|west|[nsew]b|km|kms|kilometers?|kilometres?|hwy|highway|rr|range\s*road|twp|township|road|rd|lease)\b/i;
+/**
+ * Show rig suggestions for this text? isLocation(text) / isDirections(text): the app's own checks
+ * (geo.js parseLocation, sites.js looksLikeDirections), passed in so this file stays standalone.
+ */
+export function wantsSuggestions(text, { isLocation = () => false, isDirections = () => false } = {}) {
+  const t = String(text || '');
+  if (/[\r\n]/.test(t)) return false;                       // several lines: pasted directions
+  const s = t.trim();
+  if (s.length < 2 || s.length > 40) return false;
+  if (/^\d{1,3}\s*-\s*\d/.test(s) || /^[a-d]\s*-?\s*\d{1,3}\s*-/i.test(s)) return false;   // an LSD or NTS spot being typed
+  if (/^\d{2,3}\s*-?\s*[a-p](\s*[-/]|$)/i.test(s)) return false;   // an NTS map sheet ("93-P-8")
+  if (/\b\d{1,3}\s*-\s*\d{1,3}\s*-\s*\d/.test(s) || /\bW[4-6]M?\b/i.test(s)) return false;
+  if (DIR_WORDS.test(s) || (ROAD_WORDS.test(s) && /\d/.test(s))) return false;
+  if (isLocation(s) || isDirections(t)) return false;
+  return queryTokens(s).length > 0;
+}
+
 /** Precomputed search fields for one rig (build once per data load). */
 export function indexRig(r) {
   const hay = [r.name, r.contractor, r.contractorFull, r.operator, r.well, r.loc, r.uwi, r.wa, r.licence, r.field,

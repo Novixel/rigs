@@ -1,7 +1,7 @@
 import {
   loadTownships, parseLocation, locate, describePoint, formatDLS, formatNTS,
 } from './geo.js';
-import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './search.js';
+import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent, wantsSuggestions } from './search.js';
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
@@ -390,10 +390,47 @@ q.addEventListener('paste', (e) => {
 });
 const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const searchText = () => (state.pasted && flat(state.pasted) === flat(q.value) ? state.pasted : q.value);
-q.addEventListener('input', () => { $('#clear').hidden = !q.value; if (state.view.type !== 'list') state.view = { type: 'list' }; render(); });
-$('#clear').addEventListener('click', () => { q.value = ''; $('#clear').hidden = true; go({ type: 'list' }); q.focus(); });
+q.addEventListener('input', () => { $('#clear').hidden = !q.value; if (state.view.type !== 'list') state.view = { type: 'list' }; render(); suggest(); });
+$('#clear').addEventListener('click', () => { q.value = ''; $('#clear').hidden = true; suggest(); go({ type: 'list' }); q.focus(); });
+
+// Rigs matching what's typed, right under the bar (no Enter needed). Not for an LSD, NTS spot or
+// directions (search.js wantsSuggestions): those wait for Go, as before.
+const sug = $('#suggest');
+let sugHits = [], sugOn = -1;
+function suggest() {
+  const t = q.value;
+  sugHits = document.activeElement === q && !(state.pasted && flat(state.pasted) === flat(t)) && wantsSuggestions(t, { isLocation: parseLocation, isDirections: looksLikeDirections })
+    ? searchRigs(t).slice(0, 6) : [];
+  sugOn = -1;
+  sug.hidden = !sugHits.length;
+  sug.innerHTML = sugHits.map((r, i) => {
+    const d = state.me ? distKm(state.me, r) : null;
+    return `<button type="button" role="option" data-sug="${i}"><span class="dot ${freshness(r.date)}"></span>
+      <span class="main"><div class="title">${esc(r.name)}</div><div class="sub">${esc(r.operator || '')} · ${esc(r.loc || '')}</div></span>
+      <span class="side">${d != null ? `${fmtKm(d)}<br>` : ''}${ago(r.date)}</span></button>`;
+  }).join('');
+}
+const pickSuggestion = (i) => { const r = sugHits[i]; if (!r) return; sug.hidden = true; sugHits = []; sugPress = 0; hideKeyboard(); go({ type: 'rig', id: r.id }); };
+// Picked on click. While a finger is down on the list, the keyboard closing (blur) mustn't hide it,
+// or the tap would land on the map underneath.
+let sugPress = 0;
+sug.addEventListener('pointerdown', (e) => { sugPress = Date.now(); if (e.pointerType === 'mouse') e.preventDefault(); });
+sug.addEventListener('click', (e) => { const b = e.target.closest('[data-sug]'); if (b) pickSuggestion(+b.dataset.sug); });
+q.addEventListener('keydown', (e) => {
+  if (sug.hidden) return;
+  if (e.key === 'Escape') { sug.hidden = true; return; }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const n = sugHits.length;   // -1 = back in the box
+  sugOn = e.key === 'ArrowDown' ? (sugOn + 1 >= n ? -1 : sugOn + 1) : (sugOn - 1 < -1 ? n - 1 : sugOn - 1);
+  sug.querySelectorAll('[data-sug]').forEach((b, i) => b.classList.toggle('on', i === sugOn));
+});
+q.addEventListener('focus', suggest);
+q.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== q && Date.now() - sugPress > 1500) sug.hidden = true; }, 150));
 $('#search').addEventListener('submit', (e) => {
   e.preventDefault();
+  if (!sug.hidden && sugOn >= 0) return pickSuggestion(sugOn);
+  sug.hidden = true;
   hideKeyboard();
   const loc = parseLocation(q.value);
   if (loc) return goPlace(loc);

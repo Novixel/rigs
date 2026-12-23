@@ -1,6 +1,7 @@
 // Search + My Sites helpers. Run: node test/features.test.mjs
 import fs from 'node:fs';
-import { queryTokens, indexRig, scoreRig, editDistance, matchRigs, uniqueEvents, sameEvent } from '../public/search.js';
+import { queryTokens, indexRig, scoreRig, editDistance, matchRigs, uniqueEvents, sameEvent, wantsSuggestions } from '../public/search.js';
+import { parseLocation } from '../public/geo.js';
 import {
   cleanSite, loadSites, saveSites, mergeSites, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, routeWaypoints, gmapsRouteUrl, directionsText, STORE_KEY,
@@ -148,6 +149,16 @@ const m1 = mergeSites([site], [older, { lat: 54, lon: -118, name: 'Other' }]);
 const m2 = mergeSites([site], [newer]);
 check('merge: older import ignored, new site added', m1.list.length === 2 && m1.list[0].name === 'Pad A' && m1.added === 1);
 check('merge: newer import wins', m2.list[0].name === 'New name' && m2.updated === 1);
+
+// ---------------------------------------------------------------- suggestions while typing
+{
+  const sites = await import('../public/sites.js');
+  const o = { isLocation: parseLocation, isDirections: sites.looksLikeDirections };
+  for (const t of ['E860', 'Ovintiv 860', 'ens', 'PD 534', 'Precision', '534', 'Savanna 6']) check(`suggest: rigs for “${t}”`, wantsSuggestions(t, o));
+  for (const t of ['04-05-093-04W5', '04-05-0', '15-31', '15-31-42-6 W5', 'a-12-H/93-P-8', '93-P-8', 'turn left at km 12', 'Hwy 43 west 20 km',
+    'north 3 km then left', 'km 12', 'Range Road 104', 'W5', 'line one\nline two', 'e', ''])
+    check(`suggest: waits for Go on “${t.replace('\n', '⏎')}”`, !wantsSuggestions(t, o));
+}
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

@@ -29,6 +29,17 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text);
   font-size: 17px; }
 .search input::-webkit-search-cancel-button { display: none; }
+.search { position: relative; }
+.suggest { position: absolute; top: 58px; left: 0; right: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 8px 24px #000a; overflow: hidden; max-height: min(60vh, calc(var(--vvh, 100vh) - 90px)); overflow-y: auto; }
+.suggest button { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; background: none; border: 0;
+  border-top: 1px solid var(--line); color: var(--text); padding: 10px 14px; min-height: 52px; font: inherit; }
+.suggest button:first-child { border-top: 0; }
+.suggest button:active, .suggest button.on { background: var(--card-2); }
+.suggest .main { flex: 1; min-width: 0; }
+.suggest .title { font-weight: 600; }
+.suggest .sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggest .side { color: var(--muted); font-size: 13px; text-align: right; flex: none; }
 .icon-btn { border: 0; background: transparent; width: 44px; height: 44px; border-radius: 50%; color: var(--muted); font-size: 16px; }
 .fab { flex: none; width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--line); background: var(--card);
   display: grid; place-items: center; box-shadow: 0 4px 18px #0007; color: var(--text); }
