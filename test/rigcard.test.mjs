@@ -7,6 +7,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
 // ---------------------------------------------------------------- names
 check('names: letters, spaces, hyphens, apostrophes stay', cleanNames("  Dale O'Neil-Smith / Jo  ") === "Dale O'Neil-Smith / Jo");
 check('names: digits and @ go', !/\d|@/.test(cleanNames('Dale 780-555-1234 dale@x.ca')));
+check('names: what\'s left of a phone number goes too', cleanNames('Dale Smith 780-555-1234') === 'Dale Smith' && cleanNames('Dale (403) 555 1212 / Jo') === 'Dale / Jo');
 check('names: accents stay', cleanNames('Zoë Bélanger') === 'Zoë Bélanger');
 check('names: capped', cleanNames('a'.repeat(200)).length === 80);
 

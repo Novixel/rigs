@@ -376,3 +376,10 @@ body.kb-open.has-bar #map { top: 0; }
 .rcwhere span { color: var(--muted); font-size: 13px; }
 .rchist details { margin-top: 4px; font-size: 14px; }
 .rchist summary { cursor: pointer; color: var(--accent, #ff7a1a); }
+.foot > b { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.kset { display: flex; gap: 8px; margin: 0 0 10px; }
+.kset input { flex: 1; }
+.kform { border-top: 1px solid var(--line); margin-top: 8px; }
+.kform .actions { grid-template-columns: 1fr 1fr; }
+.kform .btn.primary { grid-column: auto; font-size: 15px; }
+.linkbtn { background: none; border: 0; color: var(--accent); font: inherit; font-size: 12px; padding: 2px 4px; cursor: pointer; }

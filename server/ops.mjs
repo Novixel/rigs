@@ -8,7 +8,9 @@
 //   3. deletes the launch-news sign-ups listed in OPS_FORGET ("a@b.ca, c@d.ca"), for anyone who
 //      asks to be removed, and prints how many sign-ups there are;
 //   4. takes down the check-in notes listed in OPS_HIDE_NOTES ("12, 15") and prints the latest notes;
-//   5. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
+//   5. removes admin passkeys listed in OPS_ADMIN_KEYS (id starts, or "all"; a lost phone) and lists
+//      the passkeys and the latest rig card edits;
+//   6. saves a backup of what can't be rebuilt (server/backup.mjs) to the "backups" bucket,
 //      as backups/gotorig-YYYY-MM-DD.json, and the sign-up list as exports/signups.csv.
 // Run it now from the dashboard (ops → Run now) or with Railway's run-cron.
 import { db, closeDb, migrate } from './db.mjs';
@@ -17,6 +19,8 @@ import { makeBackup, backupSummary } from './backup.mjs';
 import { bucketFromEnv, putObject } from './s3.mjs';
 import { emailList } from './supporter.mjs';
 import { recentNotes, hideNotes } from './checkins.mjs';
+import { listAdminKeys, removeAdminKeys } from './admin.mjs';
+import { recentCardEdits } from './rigcards.mjs';
 
 /** The sign-up list as CSV (email,signed_up). */
 export const signupsCsv = (rows) => 'email,signed_up\n' + rows.map((r) => `${r.email},${new Date(r.created_at).toISOString()}`).join('\n') + (rows.length ? '\n' : '');
@@ -46,6 +50,13 @@ async function main() {
   if (hide.length) console.log(`Took down ${await hideNotes(hide)} check-in note(s). Clear OPS_HIDE_NOTES now.`);
   const notes = await recentNotes(30);
   console.log(notes.length ? `Latest check-in notes (take one down with OPS_HIDE_NOTES=<number>):\n${notes.map((n) => `#${String(n.id).padEnd(5)} ${n.created_at.toISOString().slice(0, 16).replace('T', ' ')} ${n.hidden ? '(taken down) ' : ''}${n.label ? `[${n.label}] ` : ''}${n.note}`).join('\n')}` : 'Check-in notes: none.');
+
+  const rm = String(process.env.OPS_ADMIN_KEYS || '').trim();
+  if (rm) console.log(`Removed ${await removeAdminKeys(p, rm)} admin passkey(s). Clear OPS_ADMIN_KEYS now.`);
+  const ak = await listAdminKeys(p);
+  console.log(ak.length ? `Admin passkeys (remove one with OPS_ADMIN_KEYS=<id start>, or all):\n${ak.map((k) => `${k.id.slice(0, 10)}…  added ${k.created_at.toISOString().slice(0, 10)}, last used ${k.last_used ? k.last_used.toISOString().slice(0, 16).replace('T', ' ') : 'never'}`).join('\n')}` : 'Admin passkeys: none.');
+  const edits = await recentCardEdits(15);
+  if (edits.length) console.log(`Latest rig card edits:\n${edits.map((e) => `${e.at.toISOString().slice(0, 16).replace('T', ' ')} ${e.rig_id} ${e.loc}: ${Object.keys(e.after).join(', ')}`).join('\n')}`);
 
   const bucket = bucketFromEnv();
   const b = await makeBackup(p);

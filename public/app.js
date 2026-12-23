@@ -769,6 +769,7 @@ function renderRig(r) {
   bindCorrection((form) => sendCorrection(form, { kind: 'rig-location', rigId: r.id, lat: fix.lat, lon: fix.lon, note: form.note.value },
     () => { delete state.view.fix; render(); }), () => { delete state.view.fix; render(); });
   L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
+  cardHooks.bind(panel().querySelector('[data-rigcard]'), r, cardFor(r));
   loadCard(r);
   const g = r.loc && locate(parseLocation(r.loc) || {});
   if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12, interactive: false }).addTo(focusLayer);
@@ -805,6 +806,19 @@ function showCard(r) {
   el.innerHTML = rigCardHtml(r, cardFor(r));
   cardHooks.bind(el, r, cardFor(r));
 }
+const knock = { n: 0, first: 0, down: 0 };
+const knockEl = (e) => e.target.closest?.('.foot > b');
+document.addEventListener('pointerdown', (e) => { if (knockEl(e)) knock.down = Date.now(); }, true);
+document.addEventListener('contextmenu', (e) => { if (knockEl(e)) e.preventDefault(); }, true);
+document.addEventListener('pointerup', (e) => {
+  if (!knockEl(e)) return;
+  const now = Date.now(), held = now - knock.down;
+  if (!knock.n || now - knock.first > 10_000) { knock.n = 0; knock.first = now; }
+  if (held >= 1500 && knock.n >= 5) {
+    knock.n = 0;
+    import('./k.js').then((m) => m.open({ cardHooks, render, toast, panel, refreshCard: (r) => loadCard(r, true) })).catch(() => {});
+  } else knock.n = held < 450 ? knock.n + 1 : 0;
+}, true);
 const rcDay = (d) => (d ? dayText(d) : '');
 const rcSpan = (a, b) => { const x = rcDay(a), y = rcDay(b); return !y || x === y ? x : `${x} – ${y}`; };
 const rcText = (t) => `<p class="rctext">${esc(t)}</p>`;
@@ -812,7 +826,7 @@ function rigCardHtml(r, d) {
   const s = d.site || {}, c = s.card || {}, last = s.lastNames;
   const name = (k) => c[k] ? esc(c[k]) : last?.[k] ? `${esc(last[k])} <small class="muted">at ${esc(last.loc || 'the last site')}, may have changed</small>` : '<span class="muted">Not added yet</span>';
   const wells = (w = []) => w.length ? `${esc(w.slice(0, 2).join(', '))}${w.length > 2 ? ` <small class="muted">+${w.length - 2} more</small>` : ''}` : '';
-  const notes = (list = []) => list.length ? `<ul class="cknotes">${list.map((n) => `<li>“${esc(n.text)}” <span>${ago(n.at)}</span></li>`).join('')}</ul>` : '';
+  const notes = (list = []) => list.length ? `<ul class="cknotes">${list.map((n) => `<li${n.id ? ` data-note="${+n.id}"` : ''}>“${esc(n.text)}” <span>${ago(n.at)}</span></li>`).join('')}</ul>` : '';
   const earlier = (d.earlier || []).map((e) => `<li><div class="rcsite">
       <div class="rcwhere"><b>${esc(e.loc || `${e.lat.toFixed(4)}, ${e.lon.toFixed(4)}`)}</b><span>${rcSpan(e.from, e.to)}</span></div>
       ${e.operator ? `<div class="sub">${esc(e.operator)}</div>` : ''}${e.wells?.length ? `<div class="sub">${wells(e.wells)}</div>` : ''}

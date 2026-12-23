@@ -16,6 +16,7 @@
 //                      check-in notes and every earlier site with dates (server/rigcards.mjs)
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
+//   POST /api/k/o|a|r  admin powers, each one locked to a passkey (server/admin.mjs)
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
@@ -32,6 +33,7 @@ import { splitByCell, cellInRange } from './places.mjs';
 import { cleanCheckin, addCheckin, addNote, cleanNote, phoneOk, phoneHash, checkinSites } from './checkins.mjs';
 import { runIngest } from './ingest.mjs';
 import { rigCard } from './rigcards.mjs';
+import { adminOptions, adminRegister, adminAct } from './admin.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 
@@ -239,6 +241,19 @@ async function checkin(req, res, path) {
   return json(req, res, 201, { ok: true, id, site });
 }
 
+// ------------------------------------------------------------------ admin (server/admin.mjs)
+// Every refusal is the same plain 404 as a page that doesn't exist.
+async function keyed(req, res, path) {
+  if (!dbReady || !/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 404, { error: 'not found' });
+  let b;
+  try { b = await readJson(req, 8192); } catch { return json(req, res, 404, { error: 'not found' }); }
+  const lim = (kind, max) => limited(req, kind, max);
+  const r = path === '/api/k/o' ? await adminOptions(b, process.env, lim)
+    : path === '/api/k/r' ? await adminRegister(b, process.env, lim)
+      : await adminAct(b, process.env, lim, { rigById, afterChange: () => { checkinCache.at = 0; rigsCache.at = 0; } });
+  return json(req, res, r.status, r.body, { 'Cache-Control': 'no-store' });
+}
+
 // ------------------------------------------------------------------ launch news sign-ups (supporter bar)
 async function signup(req, res) {
   if (!supporterConfig(process.env).on) return json(req, res, 404, { error: 'not found' });
@@ -304,6 +319,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/suggestions') return await suggestion(req, res);
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
     if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
+    if (req.method === 'POST' && /^\/api\/k\/[oar]$/.test(path)) return await keyed(req, res, path);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();

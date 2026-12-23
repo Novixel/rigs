@@ -133,6 +133,14 @@ create table if not exists rig_card_edits (         -- what each edit changed, s
   at          timestamptz not null default now()
 );
 alter table rig_reports add column if not exists operator text;
+create table if not exists admin_keys (             -- passkeys allowed to use admin powers (server/admin.mjs)
+  id          text primary key,                     -- the passkey's id (base64url)
+  jwk         jsonb not null,                       -- its public key; the private key never leaves the phone
+  alg         integer not null,
+  sign_count  bigint not null default 0,
+  created_at  timestamptz not null default now(),
+  last_used   timestamptz
+);
 create table if not exists kv (                     -- small state that must outlive a container (ST1 daily records)
   key         text primary key,
   value       jsonb not null,

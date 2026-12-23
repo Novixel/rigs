@@ -205,6 +205,30 @@ For search engines:
 Then add the site to Google Search Console (a DNS TXT record proves ownership, so no tag on the page) and submit
 `https://gotorig.ca/sitemap.xml`.
 
+### Rig cards
+
+Every rig's page has a **Site card**: the site it's on and since when, the consultant's and toolpush's names, directions
+in, site notes, crew check-in notes from near the rig, and **Where it's been**: every earlier site with its dates, wells
+and operator, each keeping the card and notes it had there. History comes from `rig_reports` (every report ever seen),
+so it reaches past the regulators' 60-day lists. With no database the page builds the history from the rig's own reports.
+
+What a card can't hold: phone numbers, email addresses and links are taken out (the same cleaner as check-in notes),
+names keep letters only, and text that looks like a gate code, lock combo or password is refused
+(`public/rigcard.js`, tested in `test/rigcard.test.mjs`). Each change is logged in `rig_card_edits` (before and after),
+listed by the ops job, and backed up.
+
+Cards change only through the editor, which needs a passkey registered to GoToRig (`server/admin.mjs`). The server
+checks the passkey on every change: each save is a fresh fingerprint sign-in tied to that one change, with no session
+to steal. Anything else sent to the editor's addresses gets a plain 404.
+
+- **First phone:** set `ADMIN_SETUP_CODE` on the web service to a random 24+ character code (Railway only, never in the
+  repo or a chat), register the phone, then delete the variable. A code works once.
+- **Lost phone:** set a new `ADMIN_SETUP_CODE` and `ADMIN_SETUP_REPLACE=1`, register the new phone (every other passkey
+  is removed), then delete both variables. Or remove passkeys with ops: `OPS_ADMIN_KEYS=all` (or an id start from the
+  ops log), run ops, clear it.
+- `ADMIN_ORIGIN` (default `https://gotorig.ca`): where passkeys work. A passkey made on gotorig.ca works only there.
+- Kept per passkey: its id, public key, counter, and when it was added and last used. No name, email or phone number.
+
 ### The launch supporter bar (on)
 
 For the launch there's a slim bar across the very top: "GoToRig is free. Be one of the first to hear when it launches",

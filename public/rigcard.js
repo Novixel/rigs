@@ -19,7 +19,9 @@ export const CARD_FIELDS = {
 /** Names only: letters, spaces and . ' - , & / ( ). Digits and @ go, so no numbers or addresses get in. */
 export function cleanNames(v, max = 80) {
   if (typeof v !== 'string') return '';
-  return v.normalize('NFC').replace(/[^\p{L}\p{M} .'’,&/()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim();
+  return v.normalize('NFC').replace(/[^\p{L}\p{M} .'’,&/()-]/gu, ' ')
+    .replace(/(^|\s)[.'’()-]+(?=\s|$)/g, ' ')   // what's left of a number: lone dashes, dots and brackets
+    .replace(/\s+/g, ' ').trim().slice(0, max).trim();
 }
 
 // Numbers that are directions, not codes: LSDs, road and highway numbers, distances, times, radio channels.

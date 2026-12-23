@@ -26,7 +26,7 @@ async function notesNear(rigId, points) {
   const ors = points.map((_, i) => `(s.lat between $${i * 4 + 2} and $${i * 4 + 3} and s.lon between $${i * 4 + 4} and $${i * 4 + 5})`).join(' or ');
   const args = [rigId];
   for (const p of points) { const dLon = dLat / Math.cos(p.lat * Math.PI / 180); args.push(p.lat - dLat, p.lat + dLat, p.lon - dLon, p.lon + dLon); }
-  return (await db().query(`select c.note, c.created_at, s.lat, s.lon, s.rig_id from checkins c join checkin_sites s on s.id = c.site_id
+  return (await db().query(`select c.id, c.note, c.created_at, s.lat, s.lon, s.rig_id from checkins c join checkin_sites s on s.id = c.site_id
     where c.note <> '' and not c.hidden and c.created_at > now() - interval '365 days' and (s.rig_id = $1 or ${ors})
     order by c.id desc limit 60`, args)).rows;
 }
@@ -53,7 +53,7 @@ export async function rigCard(rig) {
     return c;
   };
   const notesFor = (site, isCur) => notes.filter((n) => (isCur && n.rig_id === rig.id && metresApart(n, site) <= 3000) || metresApart(n, site) <= SAME_SITE_M)
-    .slice(0, isCur ? 8 : 3).map((n) => ({ text: n.note, at: n.created_at.toISOString() }));
+    .slice(0, isCur ? 8 : 3).map((n) => ({ id: n.id, text: n.note, at: n.created_at.toISOString() }));
   const curCard = take(cur);
   // A new site has no card yet: show the last names written down, marked as from the last site.
   // Field by field: a name the current card is missing comes from the latest earlier card that has it.
