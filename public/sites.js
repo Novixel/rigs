@@ -38,6 +38,8 @@ export function cleanSite(s) {
     rigWell: str(s.rigWell, 60),
     rigDate: str(s.rigDate, 30),
     movedSeen: str(s.movedSeen, 30),
+    src: s.src === 'dirs' ? 'dirs' : '',              // found from pasted directions (asks "were they right?" there)
+    dirAsked: num(s.dirAsked, 0, 8.64e15) ?? 0,      // when that was asked here (once per site)
     route: {
       start: str(s.route?.start, LIMITS.start),
       steps: steps.map((p) => {

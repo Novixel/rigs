@@ -3,6 +3,7 @@ import {
 } from './geo.js';
 import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './search.js';
 import { siteHistory, SAME_SITE_M, CARD_FIELDS } from './rigcard.js';
+import { ISSUES, shouldAskDirections } from './dirfix.js';
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
@@ -592,6 +593,8 @@ function render() {
   if (v.type === 'privacy') return renderPrivacy();
   if (v.type === 'layers') return renderLayers();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
+  if (adminHooks.views[v.type]) return adminHooks.views[v.type](v);
+  if (v.type !== 'list') return go({ type: 'list' }, { push: false });
   renderList();
 }
 const panel = () => $('#panel');
@@ -619,7 +622,7 @@ function renderList() {
   if (!text) {
     html += `<div class="toprow">
       <button class="btn small" data-sites>★ My sites${state.sites.length ? ` (${state.sites.length})` : ''}${(() => { const n = locked('alerts') ? 0 : rigMoves(state.sites, state.byId).length; return n ? ` <span class="tag">${n} moved</span>` : ''; })()}</button>
-      <button class="btn small" data-refresh>${REFRESH_ICON} Refresh data</button></div>`;
+      <button class="btn small" data-refresh>${REFRESH_ICON} Refresh data</button></div>${adminHooks.list()}`;
   }
   html += `<div class="meta"><span>${hits.length} rig${hits.length === 1 ? '' : 's'}${state.me ? ' · nearest first' : ''}</span>
     <span${m && ageDays(m.generated) > 2 ? ' class="old" title="Rig data is published daily. Tap Refresh data, or check with the site."' : ''}>${m ? (ageDays(m.generated) > 2 ? '⚠ ' : '') + 'Data from ' + ago(m.generated) : 'Loading…'}</span></div>`;
@@ -764,7 +767,7 @@ function renderRig(r) {
     <h2>${esc(r.name)}</h2>
     <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
     <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : r.acc === 'pad' ? 'Pad of its last well' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
+    ${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${dirSlot(p, { rigId: r.id, label: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
     ${actionButtons(p, r.loc || '')}
     ${state.server ? (state.view.fix ? correctionForm(`<div class="note">Send this as ${esc(r.name)}’s real spot: <b>${state.view.fix.lat.toFixed(5)}, ${state.view.fix.lon.toFixed(5)}</b></div>
       <label class="field">Anything to add? (optional)<input name="note" maxlength="300" placeholder="e.g. lease is on the north side of the road"></label>`)
@@ -799,6 +802,7 @@ function renderRig(r) {
   L.circleMarker([r.lat, r.lon], { radius: 16, color: '#ff7a1a', weight: 3, fill: false, interactive: false }).addTo(focusLayer);
   cardHooks.bind(panel().querySelector('[data-rigcard]'), r, cardFor(r));
   loadCard(r);
+  fillDirSlots();
   const g = r.loc && locate(parseLocation(r.loc) || {});
   if (g?.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2, fillOpacity: 0.12, interactive: false }).addTo(focusLayer);
   flyTo(p, 14);
@@ -809,6 +813,8 @@ function renderRig(r) {
 // and every earlier site with dates. Read by anyone; changed only through the editor (cardHooks).
 const cards = new Map();   // rig id -> { at, d }
 const cardHooks = { tools: () => '', bind: () => {} };   // filled in by the editor, when it's open
+// Admin mode (public/k.js fills these in after the knock and a passkey; empty for everyone else).
+const adminHooks = { list: () => '', dir: () => '', bindDir: () => {}, site: () => '', bindSite: () => {}, views: {} };
 /** The card to show now: the server's, or one built from the rig's own reports (no signal, no server). */
 function cardFor(r) {
   return cards.get(r.id)?.d || localCard(r);
@@ -844,7 +850,9 @@ document.addEventListener('pointerup', (e) => {
   if (!knock.n || now - knock.first > 10_000) { knock.n = 0; knock.first = now; }
   if (held >= 1500 && knock.n >= 5) {
     knock.n = 0;
-    import('./k.js').then((m) => m.open({ cardHooks, render, toast, panel, refreshCard: (r) => loadCard(r, true) })).catch(() => {});
+    import('./k.js').then((m) => m.open({ cardHooks, adminHooks, render, toast, panel, go, ago, placeLabel, refreshCard: (r) => loadCard(r, true),
+      rigName: (id) => state.byId.get(id)?.name, goPlace: (p) => go(placeAt(p.lat, p.lon)), reloadCheckins: loadCheckins,
+      refreshDirs: (p) => { dirCache.delete(dirKey(p)); fillDirSlots(); } })).catch(() => {});
   } else knock.n = held < 450 ? knock.n + 1 : 0;
 }, true);
 const rcDay = (d) => (d ? dayText(d) : '');
@@ -1122,7 +1130,8 @@ function renderSite(s, v) {
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
-    ${checkSlot(s, 400, { rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name })}
+    ${checkSlot(s, 400, { rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name, siteId: shared ? '' : s.id })}${dirSlot(s, { rigId: s.rigId, label: s.name, siteId: shared ? '' : s.id })}
+    ${shared ? '' : adminHooks.site(s)}
     ${!shared && drive.rec?.siteId === s.id ? '<div class="note rec">● Recording your drive to this site. Open the Lease road view to stop and save it.</div>' : ''}
     ${s.track ? `<div class="note">${shared ? 'Includes a drive recorded to this site' : 'Recorded drive'}: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''}. It's the blue line on the map.</div>` : ''}
     ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
@@ -1148,6 +1157,8 @@ function renderSite(s, v) {
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
   on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
   on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
+  fillDirSlots();
+  if (!shared) adminHooks.bindSite(panel(), s);
   on('[data-drive]', 'click', () => go({ type: 'drive', id: s.id }));
   on('[data-moved-ok]', 'click', () => { Object.assign(s, rigStamp(moved.rig), { movedSeen: moved.rig.date }); touch(s); render(); });
   on('[data-offline]', 'click', (b) => offlineRoute(s, b));
@@ -1827,6 +1838,9 @@ function renderPrivacy() {
       If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
       you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
       when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      If you answer “Were the directions right?”: the spot, your answer, what you said was wrong, and the same
+      random number from your phone. The mic uses your phone’s own speech to text (which, as in any app, may send the sound
+      to Google or Apple to turn it into words); GoToRig gets only the text you send, and you can type instead.
       If you leave a tip with an idea: the idea and a reference number that is also on the tip, so the two can be matched.
       If you back up with email: a copy of your saved sites, routes, recorded drives and map layer choices, and a scrambled
       form of your email that can’t be turned back into the address. Your address is only used to send you a code, when you type it.
@@ -2003,6 +2017,7 @@ function gotFix(pos) {
   state.meFix = { lat, lon, accuracy, t: pos.timestamp || Date.now() };
   drive.err = '';
   onFixForCheckin(state.meFix);
+  hereSlots();
   if (drive.rec && addFix(drive.rec, state.meFix) === 'added') {
     drive.live?.setLatLngs(drive.rec.segs.filter((x) => x.length));
     if (drive.rec.n >= 20000) toast('This recording is full (about 200 km). Stop and save it.', 5000);
@@ -2091,9 +2106,17 @@ function checkinNear(p, reach) {
 }
 /** The check-in block of a rig, site or place view (filled in again when check-ins load). */
 const checkSlot = (p, reach, o = {}) => `<div class="checkin-slot" data-ck-lat="${p.lat}" data-ck-lon="${p.lon}" data-ck-reach="${reach}"
-  data-ck-rig="${esc(o.rigId || '')}" data-ck-label="${esc(o.label || '')}" data-ck-what="${esc(o.what || '')}">${checkinInfo({ lat: p.lat, lon: p.lon }, reach)}</div>`;
+  data-ck-rig="${esc(o.rigId || '')}" data-ck-label="${esc(o.label || '')}" data-ck-what="${esc(o.what || '')}" data-ck-site="${esc(o.siteId || '')}">${checkinInfo({ lat: p.lat, lon: p.lon }, reach)}</div>`;
 function fillCheckinSlots() {
   panel().querySelectorAll('.checkin-slot').forEach((el) => { el.innerHTML = checkinInfo({ lat: +el.dataset.ckLat, lon: +el.dataset.ckLon }, +el.dataset.ckReach); });
+}
+/** A location fix moved you into (or out of) reach of a site on this page: show (or drop) its "Are you here?" button. */
+function hereSlots() {
+  panel().querySelectorAll('.checkin-slot').forEach((el) => {
+    const p = { lat: +el.dataset.ckLat, lon: +el.dataset.ckLon }, reach = +el.dataset.ckReach;
+    const here = String(!!(state.server && state.me && metresApart(state.me, p) <= Math.max(reach, 600)));
+    if (el.dataset.ckHere !== here) { el.dataset.ckHere = here; el.innerHTML = checkinInfo(p, reach); }
+  });
 }
 function checkinInfo(p, reach) {
   const c = checkinNear(p, reach);
@@ -2114,7 +2137,7 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-ck-ask]');
   if (!b) return;
   const d = b.closest('.checkin-slot').dataset, p = { lat: +d.ckLat, lon: +d.ckLon };
-  openCheckin({ ...p, rigId: d.ckRig || null, label: d.ckLabel, what: d.ckWhat, m: state.me ? Math.round(metresApart(state.me, p)) : null });
+  openCheckin({ ...p, rigId: d.ckRig || null, siteId: d.ckSite || null, label: d.ckLabel, what: d.ckWhat, m: state.me ? Math.round(metresApart(state.me, p)) : null });
 });
 
 // "Already asked here": closed = not again for a day; answered = not for 3 days.
@@ -2130,7 +2153,7 @@ const snoozed = (c) => (loadAsked()[askKey(c)] || 0) > Date.now();
 function siteCandidates(me) {
   const out = [], near = (p, km) => Math.abs(p.lat - me.lat) < km / 111 && Math.abs(p.lon - me.lon) < km / 55;
   for (const r of state.rigs) if (near(r, 3)) out.push({ lat: r.lat, lon: r.lon, reach: rigReach(r.acc), rigId: r.id, label: `${r.name} · ${r.loc || ''}`.slice(0, 80), what: r.name });
-  for (const s of state.sites) if (near(s, 1)) out.push({ lat: s.lat, lon: s.lon, reach: 400, rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name });
+  for (const s of state.sites) if (near(s, 1)) out.push({ lat: s.lat, lon: s.lon, reach: 400, rigId: s.rigId, siteId: s.id, label: placeLabel(s.lat, s.lon), what: s.name });
   for (const k of cellsFor(me.lat - 0.01, me.lon - 0.02, me.lat + 0.01, me.lon + 0.02)) {
     const rows = poiCells.new.get(k);
     if (rows === undefined && navigator.onLine) fetchCell('new', k);
@@ -2153,6 +2176,8 @@ function checkStopped() {
   if (watchId == null || !f || !state.server || !navigator.onLine || !ask.hidden || document.hidden || now - hiddenAt < 20e3) return;
   if (f.accuracy > 150 || stoppedFor(checkin.rest, now) < STOP_MS || now - checkin.shownAt < 10 * 60e3) return;
   const c = likelySite(f, siteCandidates(f));
+  const site = c?.siteId && siteById(c.siteId);
+  if (site && shouldAskDirections(site, { lastAskedAny: +localStorage.getItem(DIR_ASKED_KEY) || 0 })) return openDirAsk(site);
   if (c && !snoozed(c)) openCheckin({ ...c, auto: true });
 }
 setInterval(checkStopped, 30e3);
@@ -2184,7 +2209,10 @@ async function sendCheckin(c, status, btn) {
       <label class="ask-sub" for="ck-note">Any notes or instructions for the next crew? (optional)</label>
       <textarea id="ck-note" rows="2" maxlength="300" placeholder="e.g. use the north gate, check in at the shack, soft spot at km 12"></textarea>
       <div class="ask-btns two"><button class="btn primary" data-ck-note>Add note</button><button class="btn" data-ask-done>Done</button></div>
-      <div class="ask-fine">Anyone who opens this site sees notes. Links, emails and phone numbers are taken out.</div>`);
+      <div class="ask-fine">Anyone who opens this site sees notes. Links, emails and phone numbers are taken out.</div>
+      ${dirSiteFor(c) ? '<div class="ask-sub">Were the directions here right? <button class="linkbtn" data-dir-yes>Yes</button> <button class="linkbtn" data-dir-no>No</button></div>' : ''}`);
+    ask.querySelector('[data-dir-yes]')?.addEventListener('click', () => sendDirReport(dirSiteFor(c), true));
+    ask.querySelector('[data-dir-no]')?.addEventListener('click', () => dirWhat(dirSiteFor(c)));
     ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
     ask.querySelector('[data-ck-note]').addEventListener('click', (e) => sendNote(j.id, e.currentTarget));
   } catch (err) {
@@ -2203,6 +2231,107 @@ async function sendNote(id, btn) {
     hideAsk(); toast('Note added. Thanks!');
     loadCheckins();
   } catch (err) { toast(err.message, 4500); btn.disabled = false; btn.textContent = 'Add note'; }
+}
+
+// ================================================================== were the directions right?
+// At a site found from pasted directions, sometimes (dirfix.js shouldAskDirections), the card asks.
+// "No" asks what was wrong and what to change; the mic uses the phone's own speech-to-text.
+// It's a suggestion: it changes nothing until 3 phones report the same problem or an admin approves it.
+const DIR_ASKED_KEY = 'gotorig-dir-asked';
+const markDirAsked = (s) => { const m = siteById(s.id); if (m) { m.dirAsked = Date.now(); touch(m); } localStorage.setItem(DIR_ASKED_KEY, String(Date.now())); };
+/** The saved site found from directions that this check-in was at, if it hasn't been asked yet (and sometimes). */
+const dirSiteFor = (c) => { const s = c?.siteId && siteById(c.siteId); return s && s.src === 'dirs' && !s.dirAsked && Math.random() < 0.5 ? s : null; };
+function openDirAsk(s) {
+  checkin.shownAt = Date.now();
+  markDirAsked(s);
+  showAsk(`<div class="ask-q">Were the directions right?</div>
+    <div class="ask-sub">${esc(s.name)} · you found it from pasted directions</div>
+    <div class="ask-btns two"><button class="btn primary" data-dir-yes>Yes</button><button class="btn" data-dir-no>No</button></div>`);
+  ask.querySelector('[data-dir-yes]').addEventListener('click', () => sendDirReport(s, true));
+  ask.querySelector('[data-dir-no]').addEventListener('click', () => dirWhat(s));
+}
+function dirWhat(s) {
+  markDirAsked(s);
+  showAsk(`<div class="ask-q">What was wrong?</div>
+    <div class="ask-chips">${Object.entries(ISSUES).map(([k, t]) => `<button class="chip" data-issue="${k}">${t}</button>`).join('')}</div>`);
+  ask.querySelectorAll('[data-issue]').forEach((b) => b.addEventListener('click', () => dirSay(s, b.dataset.issue)));
+}
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+function dirSay(s, issue) {
+  showAsk(`<div class="ask-q">${esc(ISSUES[issue])}: what needs to change?</div>
+    ${Speech ? '<button class="mic" type="button" data-mic aria-label="Say it"><span>🎤</span><b>Tap and say it</b></button>' : ''}
+    <textarea id="dir-text" rows="3" maxlength="500" placeholder="e.g. it’s a right at km 14, not a left"></textarea>
+    <div class="ask-btns two"><button class="btn primary" data-dir-send>Send</button><button class="btn" data-ask-done>Skip</button></div>
+    <div class="ask-fine">It’s a suggestion: the directions change only when 3 crews say the same, or GoToRig checks it. Phone numbers, emails and links are taken out.</div>`);
+  const t = ask.querySelector('#dir-text');
+  ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
+  ask.querySelector('[data-dir-send]').addEventListener('click', (e) => sendDirReport(s, false, issue, t.value, e.currentTarget));
+  const mic = ask.querySelector('[data-mic]');
+  if (mic) mic.addEventListener('click', () => listen(mic, t));
+}
+/** Speech to text with the phone's own recogniser; whatever it hears goes into the box, to check before sending. */
+let rec = null;
+function listen(btn, box) {
+  if (rec) { rec.stop(); return; }
+  try { rec = new Speech(); } catch { btn.remove(); return; }
+  rec.lang = 'en-CA'; rec.interimResults = true; rec.continuous = false;
+  const before = box.value ? box.value.trim() + ' ' : '';
+  btn.classList.add('on'); btn.querySelector('b').textContent = 'Listening… tap to stop';
+  rec.onresult = (e) => { box.value = before + [...e.results].map((r) => r[0].transcript).join(' '); };
+  rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { toast('The microphone is blocked. You can type it instead.', 4000); btn.remove(); } };
+  rec.onend = () => { rec = null; btn.classList.remove('on'); const b = btn.querySelector('b'); if (b) b.textContent = 'Tap and say more'; };
+  rec.start();
+}
+async function sendDirReport(s, ok, issue = '', text = '', btn = null) {
+  if (!state.me) return toast('Waiting for your location…');
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+  try {
+    const r = await fetch('api/dirs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      site: { lat: s.lat, lon: s.lon, rigId: s.rigId || null }, me: { lat: state.me.lat, lon: state.me.lon }, ok, issue, text, phone: phoneId() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Couldn’t send it (${r.status}).`);
+    hideAsk(); toast(ok ? 'Thanks! Good to know.' : 'Thanks! Sent as a suggestion.', 3000);
+    dirCache.delete(dirKey(s)); fillDirSlots();
+  } catch (err) { toast(err.message || 'Couldn’t send it. Check your signal.', 4500); if (btn) { btn.disabled = false; btn.textContent = 'Send'; } }
+}
+
+// What's known about the directions to a spot (rig pages and saved sites): the GoToRig route there
+// and problems 3 crews agree on (or an admin approved). Pending ones only show in admin mode.
+const dirCache = new Map();   // "lat,lon" -> { at, d }
+const dirKey = (p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`;
+const dirSlot = (p, o = {}) => `<div class="dir-slot" data-d-lat="${p.lat}" data-d-lon="${p.lon}" data-d-rig="${esc(o.rigId || '')}" data-d-label="${esc(o.label || '')}" data-d-site="${esc(o.siteId || '')}"></div>`;
+async function fillDirSlots() {
+  for (const el of panel().querySelectorAll('.dir-slot')) {
+    const p = { lat: +el.dataset.dLat, lon: +el.dataset.dLon }, k = dirKey(p);
+    let c = dirCache.get(k);
+    if (!c || Date.now() - c.at > 60_000) {
+      if (!state.server) return;
+      try { const r = await fetch(`api/dirs?lat=${p.lat}&lon=${p.lon}`); if (!r.ok) continue; c = { at: Date.now(), d: await r.json() }; dirCache.set(k, c); } catch { continue; }
+    }
+    if (!el.isConnected) continue;
+    el.innerHTML = dirInfo(c.d) + adminHooks.dir(p, el.dataset);
+    el.querySelector('[data-route-save]')?.addEventListener('click', () => saveRoute(c.d.route));
+    adminHooks.bindDir(el, p, el.dataset);
+  }
+}
+function dirInfo(d) {
+  const issues = (d.issues || []).filter((i) => i.state === 'confirmed');
+  const r = d.route;
+  return `${r ? `<div class="dirbox"><div class="ckhead">GoToRig route to here${r.label ? `: ${esc(r.label)}` : ''} <span class="muted">· ${ago(r.updatedAt)}</span></div>
+      ${r.directions ? `<p class="rctext">${esc(r.directions)}</p>` : ''}
+      ${r.steps?.length ? `<ol class="route mini">${r.steps.map((s) => `<li>${s.km != null ? `<b>${Math.round(s.km * 10) / 10} km</b> ` : ''}${esc(s.text)}</li>`).join('')}</ol>` : ''}
+      <button class="btn small" data-route-save>★ Save this route to my sites</button></div>` : ''}
+    ${issues.length ? `<div class="dirbox warn"><div class="ckhead">⚠ Crews say the directions here are off</div>
+      ${issues.map((i) => `<div><b>${esc(i.label)}</b> <span class="muted">· ${i.approved ? 'checked by GoToRig' : `${i.phones} crews`}</span>
+        ${i.texts.length ? `<ul class="cknotes">${i.texts.map((t) => `<li>“${esc(t.text)}” <span>${ago(t.at)}</span></li>`).join('')}</ul>` : ''}</div>`).join('')}</div>` : ''}
+    ${d.right >= 3 && !issues.length ? `<div class="sub">✓ ${d.right} crews said the directions here were right.</div>` : ''}`;
+}
+function saveRoute(r) {
+  if (!r) return;
+  const s = addSite({ name: r.label || 'GoToRig route', lat: r.lat, lon: r.lon, loc: placeLabel(r.lat, r.lon), notes: r.directions || '',
+    route: { start: '', steps: (r.steps || []).map((x) => ({ text: x.text, km: x.km, lat: x.lat, lon: x.lon })) } });
+  toast('Saved to My sites');
+  go({ type: 'site', id: s.id });
 }
 
 // ================================================================== find a site from pasted directions
@@ -2300,7 +2429,7 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
     if (!dirBusy) return;
     if (!r.end || !r.pins.some(Boolean)) throw new Error(r.notes[0] || 'Couldn’t follow these steps on the road map.');
     const [lat, lon] = r.end;
-    const s = addSite({ name: 'Site from directions', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
+    const s = addSite({ name: 'Site from directions', src: 'dirs', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
       route: { start: ans.startAt ? '' : ans.start, steps: steps.map(({ text: t, km }) => ({ text: t, km, lat: null, lon: null })) } });
     applyPins(s, r);
     if (ans.startAt && s.route.steps[0] && s.route.steps[0].lat == null) { s.route.steps[0].lat = ans.startAt[0]; s.route.steps[0].lon = ans.startAt[1]; }

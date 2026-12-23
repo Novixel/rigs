@@ -81,7 +81,7 @@ async function main() {
   const rm = String(process.env.OPS_ADMIN_KEYS || '').trim();
   if (rm) console.log(`Removed ${await removeAdminKeys(p, rm)} admin passkey(s). Clear OPS_ADMIN_KEYS now.`);
   const ak = await listAdminKeys(p);
-  console.log(ak.length ? `Admin passkeys (remove one with OPS_ADMIN_KEYS=<id start>, or all):\n${ak.map((k) => `${k.id.slice(0, 10)}…  added ${k.created_at.toISOString().slice(0, 10)}, last used ${k.last_used ? k.last_used.toISOString().slice(0, 16).replace('T', ' ') : 'never'}`).join('\n')}` : 'Admin passkeys: none.');
+  console.log(ak.length ? `Admin passkeys (remove one with OPS_ADMIN_KEYS=<id start>, or all):\n${ak.map((k) => `${k.id.slice(0, 10)}…  ${k.role} ${k.label}, added ${k.created_at.toISOString().slice(0, 10)}, last used ${k.last_used ? k.last_used.toISOString().slice(0, 16).replace('T', ' ') : 'never'}`).join('\n')}` : 'Admin passkeys: none.');
   const edits = await recentCardEdits(15);
   if (edits.length) console.log(`Latest rig card edits:\n${edits.map((e) => `${e.at.toISOString().slice(0, 16).replace('T', ' ')} ${e.rig_id} ${e.loc}: ${Object.keys(e.after).join(', ')}`).join('\n')}`);
 

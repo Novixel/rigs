@@ -400,3 +400,24 @@ body.kb-open.has-bar #map { top: 0; }
 .backup { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
 .backup h3 { margin: 10px 0 4px; }
 .backup form .field { display: block; margin: 6px 0 10px; }
+/* were the directions right? */
+.ask-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.mic { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; min-height: 72px; margin: 8px 0;
+  border-radius: 16px; border: 2px solid var(--accent); background: var(--card-2); color: var(--text); font: inherit; font-size: 18px; }
+.mic span { font-size: 30px; }
+.mic.on { background: var(--accent); color: var(--accent-ink); animation: micpulse 1.2s ease-in-out infinite; }
+@keyframes micpulse { 50% { box-shadow: 0 0 0 8px #ff7a1a33; } }
+#dir-text { width: 100%; }
+.dirbox { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.dirbox.warn { border-color: #f5b83d; }
+.dirbox .muted, .dir-slot .muted { color: var(--muted); font-weight: normal; }
+.route.mini { margin: 6px 0; padding-left: 20px; font-size: 14px; }
+/* admin mode: a different edge so it's obvious, and the badge (tap it to leave) */
+body.admin-mode .search { border-color: var(--accent); box-shadow: 0 0 0 2px #ff7a1a66, 0 4px 18px #0007; }
+body.admin-mode #panel { box-shadow: inset 0 3px 0 var(--accent); }
+.admin-badge { position: absolute; top: -6px; left: 16px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-ink);
+  font: 700 10px/1 system-ui, sans-serif; letter-spacing: .08em; padding: 4px 8px; z-index: 2; }
+.kitem { border-top: 1px solid var(--line); padding: 8px 0; }
+.kitem .title { font-weight: 600; }
+.kcode { font: 600 20px/1.4 ui-monospace, monospace; letter-spacing: .05em; margin: 6px 0; word-break: break-all; color: var(--text); }
+.actions.three { grid-template-columns: 1fr 1fr 1fr; }

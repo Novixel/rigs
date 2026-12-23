@@ -15,7 +15,8 @@ import { db, closeDb, migrate } from './db.mjs';
 export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'],
   checkin_sites: ['id'], checkins: ['id'], ideas: ['id'], restore_backups: ['id'], restore_phones: ['token_hash'],   // sites before their check-ins
   rig_cards: ['id'], rig_card_edits: ['id'],   // cards before their edits
-  admin_keys: ['id'] };   // passkeys' public keys only: nothing secret
+  admins: ['id'], admin_keys: ['id'],   // passkeys' public keys only: nothing secret
+  dir_reports: ['id'], place_routes: ['id'] };
 
 /** The backup as an object: { app, version, at, tables: { name: rows } }. */
 export async function makeBackup(p) {
@@ -48,7 +49,7 @@ async function main([cmd = 'save', file] = []) {
         on conflict (${keys.join(', ')}) do nothing`, vals);
       n += r.rowCount;
     }
-    if (['suggestions', 'checkin_sites', 'checkins', 'ideas', 'restore_backups', 'rig_cards', 'rig_card_edits'].includes(t)) await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
+    if (['suggestions', 'checkin_sites', 'checkins', 'ideas', 'restore_backups', 'rig_cards', 'rig_card_edits', 'admins', 'dir_reports', 'place_routes'].includes(t)) await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
     console.log(`${t}: ${n} restored`);
   }
 }

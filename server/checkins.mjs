@@ -6,7 +6,7 @@
 // phones. The phone's own position is used to check it is near the site and is not kept.
 import { createHash } from 'node:crypto';
 import { db } from './db.mjs';
-import { STATUSES, siteStatus, MATCH_M, NEAR_M, metresApart, cleanNote } from '../public/checkin.js';
+import { STATUSES, siteStatus, MATCH_M, NEAR_M, metresApart, cleanNote, CONFIRM } from '../public/checkin.js';
 
 const text = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '');
 const coord = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : null);
@@ -71,19 +71,21 @@ export { cleanNote, phoneOk };
 
 /** Every site reported on in the last 60 days: { id, lat, lon, label, rigId, status..., notes }. */
 export async function checkinSites(now = Date.now()) {
-  const rows = (await db().query(`select s.id, s.lat, s.lon, s.label, s.rig_id, c.status, c.phone, c.note, c.hidden, c.created_at
+  const rows = (await db().query(`select s.id, s.lat, s.lon, s.label, s.rig_id, s.admin_status, s.admin_at, c.id as cid, c.status, c.phone, c.note, c.hidden, c.created_at
     from checkin_sites s join checkins c on c.site_id = s.id
     where s.id in (select site_id from checkins where created_at > now() - interval '60 days')
     order by s.id, c.created_at desc limit 20000`)).rows;
   const sites = new Map();
   for (const r of rows) {
     let s = sites.get(r.id);
-    if (!s) sites.set(r.id, s = { id: r.id, lat: r.lat, lon: r.lon, label: r.label, rigId: r.rig_id, reports: [], notes: [] });
+    if (!s) sites.set(r.id, s = { id: r.id, lat: r.lat, lon: r.lon, label: r.label, rigId: r.rig_id, reports: [], notes: [], admin: r.admin_at ? { status: r.admin_status, at: r.admin_at.getTime() } : null });
     const at = r.created_at.getTime();
     s.reports.push({ status: r.status, phone: r.phone, at });
-    if (r.note && !r.hidden && s.notes.length < 3 && now - at < 60 * 864e5) s.notes.push({ text: r.note, status: r.status, at });
+    if (r.note && !r.hidden && s.notes.length < 3 && now - at < 60 * 864e5) s.notes.push({ id: r.cid, text: r.note, status: r.status, at });
   }
-  return [...sites.values()].map(({ reports, ...s }) => ({ ...s, ...siteStatus(reports, now) }));
+  // An admin's confirmation stands until a crew reports something newer.
+  return [...sites.values()].map(({ reports, admin, ...s }) => ({ ...s, ...(admin && admin.at >= reports[0].at
+    ? { status: admin.status, state: 'confirmed', phones: CONFIRM, at: admin.at, last: null, byAdmin: true } : siteStatus(reports, now)) }));
 }
 
 /** Recent notes, for the ops job's log (to spot one that should come down). */

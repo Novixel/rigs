@@ -229,11 +229,30 @@ to steal. Anything else sent to the editor's addresses gets a plain 404.
 
 - **First phone:** set `ADMIN_SETUP_CODE` on the web service to a random 24+ character code (Railway only, never in the
   repo or a chat), register the phone, then delete the variable. A code works once.
-- **Lost phone:** set a new `ADMIN_SETUP_CODE` and `ADMIN_SETUP_REPLACE=1`, register the new phone (every other passkey
-  is removed), then delete both variables. Or remove passkeys with ops: `OPS_ADMIN_KEYS=all` (or an id start from the
+- **Lost phone:** set a new `ADMIN_SETUP_CODE` and `ADMIN_SETUP_REPLACE=1`, register the new phone (the owner's other
+  passkeys are removed; other admins keep theirs), then delete both variables. Or remove passkeys with ops: `OPS_ADMIN_KEYS=all` (or an id start from the
   ops log), run ops, clear it.
 - `ADMIN_ORIGIN` (default `https://gotorig.ca`): where passkeys work. A passkey made on gotorig.ca works only there.
 - Kept per passkey: its id, public key, counter, and when it was added and last used. No name, email or phone number.
+
+**Admins and roles** live in the `admins` table, not in code: one `owner` (made with the setup code) and any number of
+`admin`s. With a passkey the app itself switches into admin mode (an orange edge and an ADMIN badge; tap the badge to
+leave) and shows extra buttons where they apply: edit cards, review reports, approve or reject direction fixes and crew
+corrections, confirm a site's status, publish a route. Only the owner can add or remove admins: adding one makes a
+one-time invite code (7 days, only its hash is kept) that the new admin types on their own phone to register their own
+passkey. Removing an admin deletes their passkeys. Every action is checked on the server against the passkey's role.
+
+### Were the directions right?
+
+At a saved site that was found from pasted directions, GoToRig sometimes asks "Were the directions right?" (when you've
+stopped there, or after a check-in there; once per site, at most one a day). On **No** it asks what was wrong (a turn, a
+distance, the spot, the start, a road) and what to change, with a big mic button that uses the phone's own speech to
+text (Web Speech API) and a text box. Answers are kept in `dir_reports` (spot, yes or no, the problem, the text, a
+one-way hash of the phone id), cleaned like check-in notes, gate codes refused (`public/dirfix.js`).
+
+A report is a suggestion. It shows to everyone only when **3 different phones** report the same problem at a spot
+within 90 days, or an admin approves it. Admins can also publish a **GoToRig route** to a spot (`place_routes`): anyone
+who opens that spot sees it and can save it to their sites.
 
 ### Back up with email (off until set up)
 

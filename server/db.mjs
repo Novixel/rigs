@@ -133,6 +133,15 @@ create table if not exists rig_card_edits (         -- what each edit changed, s
   at          timestamptz not null default now()
 );
 alter table rig_reports add column if not exists operator text;
+-- people with admin powers (server/admin.mjs): a label the owner picks, and a role. No contact details.
+create table if not exists admins (
+  id            serial primary key,
+  label         text not null default '',
+  role          text not null default 'admin' check (role in ('owner', 'admin')),
+  invite_hash   text unique,                        -- a hash of a one-time invite code, until they register
+  invite_expires timestamptz,
+  created_at    timestamptz not null default now()
+);
 create table if not exists admin_keys (             -- passkeys allowed to use admin powers (server/admin.mjs)
   id          text primary key,                     -- the passkey's id (base64url)
   jwk         jsonb not null,                       -- its public key; the private key never leaves the phone
@@ -141,6 +150,35 @@ create table if not exists admin_keys (             -- passkeys allowed to use a
   created_at  timestamptz not null default now(),
   last_used   timestamptz
 );
+alter table admin_keys add column if not exists admin_id integer references admins (id) on delete cascade;
+-- "Were the directions right?" (server/dirfix.mjs, rules in public/dirfix.js)
+create table if not exists dir_reports (
+  id          serial primary key,
+  lat         double precision not null,
+  lon         double precision not null,
+  rig_id      text,
+  phone       text not null,                -- hash of the phone's random id (as check-ins): counts phones, nothing else
+  ok          boolean not null,
+  issue       text not null default '',
+  text        text not null default '',     -- what to change, links / emails / phone numbers taken out
+  status      text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  decided_at  timestamptz,
+  created_at  timestamptz not null default now()
+);
+create index if not exists dir_reports_lat on dir_reports (lat);
+create table if not exists place_routes (           -- routes an admin published for a spot
+  id          serial primary key,
+  lat         double precision not null,
+  lon         double precision not null,
+  rig_id      text,
+  label       text not null default '',
+  directions  text not null default '',
+  steps       jsonb not null default '[]',
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+alter table checkin_sites add column if not exists admin_status text;    -- an admin confirmed what the site is doing
+alter table checkin_sites add column if not exists admin_at timestamptz;
 create table if not exists ideas (                 -- feature ideas sent with a tip (server/money.mjs); read in the ops logs
   id          serial primary key,
   ref         text not null unique,           -- also on the tip link, to match a tip to its idea

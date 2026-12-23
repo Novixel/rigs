@@ -20,6 +20,7 @@
 //   POST /api/restore/verify  a code or link → links this phone; POST /api/restore/{pull,push,delete} for a linked phone
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
+//   GET  /api/dirs?lat=&lon=   were the directions to that spot right? (server/dirfix.mjs); POST /api/dirs answers it
 //   POST /api/k/o|a|r  admin powers, each one locked to a passkey (server/admin.mjs)
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
 import { createServer } from 'node:http';
@@ -42,6 +43,8 @@ import { cleanNote as cleanIdea } from '../public/checkin.js';
 import { runIngest } from './ingest.mjs';
 import { rigCard } from './rigcards.mjs';
 import { adminOptions, adminRegister, adminAct } from './admin.mjs';
+import { addDirReport, dirsNear } from './dirfix.mjs';
+import { cleanDirReport } from '../public/dirfix.js';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 
@@ -149,6 +152,12 @@ async function api(req, res, path) {
     if (!checkinCache.body || Date.now() - checkinCache.at > 60_000) checkinCache = { at: Date.now(), body: JSON.stringify({ sites: await checkinSites(), live: true }) };
     return send(req, res, 200, checkinCache.body, TYPES['.json'], { 'Cache-Control': 'no-cache' });
   }
+  if (path === '/api/dirs') {
+    const lat = +new URL(req.url, 'http://x').searchParams.get('lat'), lon = +new URL(req.url, 'http://x').searchParams.get('lon');
+    if (!(lat >= 48 && lat <= 61 && lon >= -140 && lon <= -109)) return json(req, res, 400, { error: 'outside Alberta and BC' });
+    if (!dbReady) return json(req, res, 200, { right: 0, issues: [], route: null, live: false });
+    return json(req, res, 200, { ...(await dirsNear(lat, lon)), live: true });
+  }
   const rc = path.match(/^\/api\/rigcard\/([A-Za-z0-9._-]{1,40})$/);
   if (rc) {
     const rig = await rigById(rc[1]);
@@ -248,6 +257,20 @@ async function checkin(req, res, path) {
   checkinCache.at = 0;
   const site = (await checkinSites()).find((s) => s.id === siteId) || null;
   return json(req, res, 201, { ok: true, id, site });
+}
+
+// ------------------------------------------------------------------ were the directions right? (server/dirfix.mjs)
+// Asked at the site, like a check-in: the phone must be there, 20 answers a day per address.
+async function dirReport(req, res) {
+  if (!dbReady) return json(req, res, 503, { error: 'That isn’t available right now.' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req, 4096); } catch (e) { return json(req, res, e.status || 400, { error: e.message }); }
+  const { x, error } = cleanDirReport(b, phoneOk);
+  if (error) return json(req, res, 400, { error });
+  if (limited(req, 'dirs', 20)) return json(req, res, 429, { error: 'Thanks! That’s plenty for today.' });
+  const id = await addDirReport(x, phoneHash(b.phone));
+  return json(req, res, 201, { ok: true, id });
 }
 
 // ------------------------------------------------------------------ admin (server/admin.mjs)
@@ -387,6 +410,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && /^\/api\/restore\/(start|verify|pull|push|delete)$/.test(path)) return await restore(req, res, path.slice(13));
     if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
     if (req.method === 'POST' && /^\/api\/k\/[oar]$/.test(path)) return await keyed(req, res, path);
+    if (req.method === 'POST' && path === '/api/dirs') return await dirReport(req, res);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
