@@ -8,9 +8,11 @@
 export const SITE = 'https://gotorig.ca';
 
 // Every outside address the app really uses: map tiles (OpenStreetMap, Esri satellite, the Alberta
-// township grid and access roads), road data for the route follower (Overpass mirrors, Nominatim),
+// township grid and access roads, wells), road data for the route follower (Overpass mirrors, Nominatim),
 // Cloudflare Turnstile (the bot check on forms, only when it's set up), and Cloudflare Web Analytics.
-const TILES = 'https://tile.openstreetmap.org https://server.arcgisonline.com https://geospatial.alberta.ca';
+// Wells layer: the Government of Alberta's energy map service (GeoView) and the BC Energy Regulator's.
+const WELLS = 'https://gis.energy.gov.ab.ca https://geoweb-ags.bc-er.ca';
+const TILES = `https://tile.openstreetmap.org https://server.arcgisonline.com https://geospatial.alberta.ca ${WELLS}`;
 const ROAD_DATA = 'https://overpass-api.de https://overpass.kumi.systems https://maps.mail.ru https://overpass.private.coffee https://nominatim.openstreetmap.org';
 const TURNSTILE = 'https://challenges.cloudflare.com';
 export const CF_ANALYTICS = 'https://static.cloudflareinsights.com';   // the script; it reports to /cdn-cgi/rum (same site)

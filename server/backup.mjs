@@ -1,5 +1,6 @@
 // Back up the data GoToRig can't rebuild: nicknames (aliases), crew corrections (suggestions),
-// approved rig spots (rig_overrides), launch-news sign-ups (signups) and the ST1 licence memory (kv). Rig positions themselves
+// approved rig spots (rig_overrides), launch-news sign-ups (signups), the ST1 licence memory (kv) and
+// site check-ins (checkin_sites, checkins). Rig positions themselves
 // are rebuilt from the regulators by the next update, so they're left out.
 //
 //   DATABASE_URL=… npm run backup                    -> gotorig-backup-YYYY-MM-DD.json
@@ -10,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { db, closeDb, migrate } from './db.mjs';
 
 // table -> its unique key (for "skip rows that are already there")
-export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'] };
+export const TABLES = { aliases: ['kind', 'alias', 'region'], suggestions: ['id'], rig_overrides: ['rig_id'], signups: ['email'], kv: ['key'],
+  checkin_sites: ['id'], checkins: ['id'] };   // sites before their check-ins
 
 /** The backup as an object: { app, version, at, tables: { name: rows } }. */
 export async function makeBackup(p) {
@@ -43,7 +45,7 @@ async function main([cmd = 'save', file] = []) {
         on conflict (${keys.join(', ')}) do nothing`, vals);
       n += r.rowCount;
     }
-    if (t === 'suggestions') await p.query("select setval(pg_get_serial_sequence('suggestions', 'id'), (select coalesce(max(id), 1) from suggestions))");
+    if (t === 'suggestions' || t === 'checkin_sites' || t === 'checkins') await p.query("select setval(pg_get_serial_sequence($1, 'id'), (select coalesce(max(id), 1) from " + t + "))", [t]);
     console.log(`${t}: ${n} restored`);
   }
 }

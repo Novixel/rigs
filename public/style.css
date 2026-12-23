@@ -288,3 +288,91 @@ body.kb-open.has-bar #map { top: 0; }
 .privacy p { line-height: 1.45; margin: 4px 0; }
 .privacy p a { color: var(--accent); overflow-wrap: anywhere; }
 .foot .by { display: block; margin-top: 6px; }
+
+/* Map layers (layers.js): the chooser, the colour keys, and a tapped well / fuel stop / place to stay */
+.layer-list { list-style: none; padding: 0; margin: 8px 0; }
+.layer-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 4px; min-height: 44px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.card .layer-row input { width: 22px; height: 22px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); flex: none; }   /* not the full-width text-box style */
+.lr-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lr-text small { color: var(--muted); font-size: 13px; line-height: 1.35; }
+.lr-text small.src { font-size: 12px; }
+.swatch { flex: none; display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; margin-top: 4px; box-shadow: 0 0 0 1px #0006; }
+.swatch.wells { background: #7c3aed; }
+.swatch.fuel { background: #1e88e5; }
+.swatch.stay { background: #e0428a; }
+.swatch.stop { background: #b45309; border-radius: 3px; }
+.swatch.fac { background: #0d9488; border-radius: 2px; }
+.swatch.grid { border-radius: 2px; background: transparent; border: 2px solid #c9a227; }
+.swatch.roads { border-radius: 2px; height: 4px; width: 16px; margin-top: 9px; border: 0; background: #e8862a; box-shadow: none; }
+.kicker .swatch { width: 11px; height: 11px; margin: 0 6px 0 0; vertical-align: -1px; }
+.feature { margin: 6px 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.feature .kicker { color: var(--muted); font-size: 13px; }
+.feature h2 { overflow-wrap: anywhere; }
+.feature .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.feature .btn.wide { margin: 8px 0; }
+.feature small.src { display: block; color: var(--muted); font-size: 12px; margin-top: 8px; line-height: 1.4; }
+.feature small.src a { color: var(--muted); }
+.wells { list-style: none; padding: 0; margin: 8px 0 0; }
+.wells li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.wells li:first-child { border-top: 0; }
+.wells li small { display: block; color: var(--muted); font-size: 12.5px; }
+.wells li.gone b { color: var(--muted); }
+.feature .tags .tag { margin-left: 0; }
+.feature .tags .tag.new { border-color: #16a34a; color: #4ade80; }
+.wells li small.new { color: #4ade80; }
+.wells li small.sour { color: #fca5a5; font-weight: 600; }
+
+/* ---------------------------------------------------------------- Lease road view (big, glanceable numbers) */
+.drive .readout { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 6px; }
+.drive .readout > div { background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-width: 0; }
+.drive .readout small, .drive .next small { display: block; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.drive .readout b { display: block; font: 700 28px/1.15 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drive .readout b span { font-size: 18px; color: var(--muted); }
+.drive .next:empty { display: none; }
+.drive .next { border-left: 4px solid var(--accent); padding: 4px 0 4px 10px; margin: 8px 0; }
+.drive .next b { display: block; font-size: 18px; word-break: break-word; }
+.drive .next span { color: var(--muted); font-size: 14px; }
+.drive .note:empty { display: none; }
+.drive .note.wide, .actions .note.wide { grid-column: 1 / -1; margin: 0; }
+.note.rec { color: #ff6b6b; font-weight: 600; }
+.btn.primary.stop { background: #e5484d; border-color: #e5484d; color: #fff; }
+.btn[hidden] { display: none; }
+.drive-steps li { padding: 0; }
+.drive-steps .steprow { display: flex; gap: 10px; align-items: baseline; width: 100%; min-height: 44px; padding: 9px 4px; border: 0; background: transparent;
+  color: var(--text); font: inherit; text-align: left; border-radius: 8px; }
+.drive-steps .steprow.on { background: var(--card-2); box-shadow: inset 3px 0 0 var(--accent); }
+.drive-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.drive-head .back { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-head span { flex: none; color: var(--muted); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+
+/* ---------------------------------------------------------------- the small question card (check-ins, directions) */
+.ask { position: fixed; z-index: 1900; left: 50%; top: calc(70px + var(--safe-t)); transform: translateX(-50%);
+  width: min(420px, calc(100vw - 20px)); background: var(--card); color: var(--text); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: 0 8px 28px #0009; padding: 12px 14px 12px; }
+.ask-x { position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; border: 0; background: none; color: var(--muted);
+  font-size: 24px; line-height: 1; cursor: pointer; border-radius: 10px; }
+.ask-q { font-weight: 700; font-size: 16px; padding-right: 36px; }
+.ask-sub { display: block; color: var(--muted); font-size: 13px; margin: 4px 0 8px; }
+.ask-l { display: block; font-size: 14px; font-weight: 600; margin: 8px 0 4px; }
+.ask-row { display: flex; gap: 8px; }
+.ask-row input { flex: 1; min-width: 0; }
+.ask input, .ask textarea { width: 100%; background: var(--card-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px; font: inherit; font-size: 16px; }
+.ask textarea { resize: vertical; }
+.ask-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.ask-btns.two { grid-template-columns: 1fr 1fr; }
+.ask-btns.one { grid-template-columns: 1fr; }
+.ask-btns .btn { min-height: 46px; font-size: 15px; }
+.ask-btns .btn.primary { grid-column: auto; font-size: 15px; }
+.ask-fine { color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* ---------------------------------------------------------------- check-in block in rig, site and place views */
+.checkin { border-left: 4px solid var(--ck, var(--line)); background: var(--card-2); border-radius: 10px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
+.checkin.none { border-left-color: var(--line); padding: 6px; }
+.checkin.potential { border-left-style: dashed; }
+.checkin.unsure, .checkin.old { opacity: .7; }
+.checkin .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.checkin .btn { margin-top: 6px; width: 100%; }
+.cknotes { list-style: none; margin: 6px 0 0; padding: 0; }
+.cknotes li { margin: 3px 0; }
+.cknotes span { color: var(--muted); font-size: 12px; }

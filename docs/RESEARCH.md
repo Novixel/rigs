@@ -34,6 +34,62 @@ The regulators publish which contractor and rig is on which well, every day, for
 - **CAOEC / rig-count reports**: aggregate counts, not per-rig locations.
 - **Petrinex**: production volumes, not rig activity.
 
+## Map layers (sources, December 2026)
+
+| Layer | Source | Licence | Access | Notes |
+|---|---|---|---|---|
+| Lease roads, Alberta | Government of Alberta access and facility roads<br>`geospatial.alberta.ca/titan/rest/services/transportation/access_facility_roads/MapServer` | OGL – Alberta | ArcGIS export (pictures) + query (routing), CORS open | Far more lease roads than OSM. |
+| Lease roads, BC | BC Energy Regulator road segment permits<br>`geoweb-ags.bc-er.ca/arcgis/rest/services/PASR/PASR_ROAD_SEGMENT_LN/MapServer/0` | BCER Open Data Licence (the same data is on DataBC as "Energy Regulator Road Segment Permits", OGL-BC) | ArcGIS export + query, CORS echoes the origin | 10,267 segments: long-term all-weather 5,750, existing traditional winter access 1,180, short-term low-grade 438, snow/ice, untyped. Montney sample (56.0–56.2 N, 121.0–121.4 W): 224 km, **102 km (46%) not on OSM**. Routing leaves winter roads out. |
+| Wells | Alberta GeoView `Geoview/ERCB_Ext_PROD/MapServer/3`; BCER `PASR_WELL_SURFACE_STATE_PT` | Alberta: **licence of this service not confirmed** (GeoView manual says OGL-Alberta); BCER Open Data Licence | export + query | Alberta's export draws nothing when a layer filter uses `IN (…)` or `<>`: LIKE only. |
+| Drilled, not completed | Alberta layer 3, `WELLTYPE LIKE 'Drilled and Cased%'` + drilled in the last 12 months; BCER `PASR_WELL_SURFACE_STATE_COMP_PT` (`LAST_RIG_RELS_DATE`, `LAST_COMPLTN_DATE`, spud, pad id) | as above | query, daily, by GoToRig's server | Dec 2026: 1,302 Alberta wells (915 pads), 122 BC wells (61 pads). Asking Alberta's export to draw these made its pictures 3–4× slower, so the server keeps the list instead. Alberta has 16,859 drilled-and-cased wells of all ages: the date window matters. |
+| Facilities | Alberta layer 11 "Facility" (type, operator, licence date, sweet/sour code); BCER `PASR_FACILITY_PT` (type, status, max H2S %) | as wells | export + query | BC: 5,944 active, 1,810 with H2S on record. Some H2S figures are impossible as percentages (7,500): shown as "on record" without the number. Alberta's sour code is mostly blank: only "Y" is shown. |
+| Fuel (UFA, Co-op, cardlocks) | OpenStreetMap `amenity=fuel` | ODbL | Overpass, weekly | 3,289 stations: 265 Co-op, 81 UFA, 164 cardlocks (name/brand), 566 with diesel tagged, **only 3 with DEF tagged**. |
+| Pullouts and rest stops | OSM `highway=rest_area/services/emergency_bay`, `parking=layby`, `hgv=designated` parking, named brake checks / chain-ups / turnouts; BC Ministry of Transportation rest areas (DataBC `MOT_REST_AREAS_SP`) | ODbL; OGL-BC | Overpass + WFS, weekly | 844 stops: 391 rest areas (211 with BC's toilets / truck room / season), 282 pullouts, 136 service stops, 20 brake checks, 8 chain-ups, 7 truck parking. Alberta publishes no rest area dataset (open.alberta.ca searched). |
+| Places to stay | OSM hotels, motels, guest houses, hostels, RV parks, campgrounds | ODbL | Overpass, weekly | Work camps have no consistent OSM tag. |
+
+### Looked at, not used (licence)
+
+- **BC Digital Road Atlas** (`WHSE_BASEMAPPING.DRA_DGTL_ROAD_ATLAS_MPAR_SP`): every road in BC, resource roads included.
+  Same Montney sample: 751 km of resource / unclassified roads, **80% not on OSM**. Licence on the BC Data Catalogue:
+  **Access Only**, so it needs GeoBC's permission before we show or use it. DataBC's WMS accepts our own style (`SLD_BODY`),
+  so it would be a small change once allowed. The WFS doesn't send CORS headers for gotorig.ca (images work, data needs our server).
+- **BC Forest Tenure road sections** (Forest Service Roads and road permits, `FTEN_ROAD_SECTION_LINES_SVW`): 61% of the
+  sample not on OSM; also **Access Only**.
+- **BCER facilities on DataBC** (`OG_FACILITY_LOCATNS_PERMIT_SP`) are Access Only there; the regulator's own service (used) is
+  under its open data licence.
+- **Petroleum development roads pre-2006**: Access Only, and nothing in the samples.
+
+## For later (test before building)
+
+- **Radio frequencies for roads and sites.** BC's resource roads use posted radio channels (RR / LADD channels on the
+  km signs); BC publishes them as channel maps (PDF), not as data: the BC Data Catalogue has nothing under "radio" or
+  "road channel". Alberta: nothing found either. Options: transcribe BC's channel maps (check their licence first), or let
+  crews add a channel to a road through the existing corrections flow (reviewed before it shows). Test with crews which
+  they'd trust.
+- **Km markers.** Highways: BC Ministry of Transportation **Landmark Kilometre Inventory** (DataBC
+  `MOT_LANDMARK_KM_INVENTORY_SP`, OGL-BC). Resource roads: the km signs crews quote ("km 34 on Cabin Rd") aren't published
+  as data; the route follower already counts km from a road's start, so km ticks along a lease road could be drawn from
+  that. A "km monitor" (live km from the last turn while driving) needs the app open on screen: see the next item.
+
+## Our own destination tracking (option 1 built on branch `lease-road-view`; 2 not built)
+
+Goal: learn the real last kilometres to sites, so 🧭 pins and lease-road routes get better, without tracking people.
+
+Constraint: a web app can't follow GPS while Google Maps is on screen (browsers stop location in the background, iOS always).
+So GoToRig can only record a drive while it's the app on screen.
+
+1. **Drive the last part in GoToRig (no new data collected).** Google Maps gets the crew to the last highway pin; from there a
+   "Lease road" view shows the province's lease roads, the pins and the crew's position, and records the track while open.
+   The track is saved with the site on the phone and goes with Share like the pins do. Also the natural home for a km monitor.
+   **Built (December 2026), `public/drive.js`:** fixes rougher than ±50 m, closer than 10 m or faster than 250 km/h are
+   skipped; a silence of 30 s+ with a 300 m+ jump starts a new stretch (no line drawn through the bush). Saved as Google
+   encoded polylines, simplified (Douglas-Peucker from 5 m up) to ≤ 600 points / 8,000 characters: a 1 km test drive is
+   ~20 characters, a share link with it ~700. Screen Wake Lock keeps the screen on where the browser allows it.
+2. **Send this route to improve GoToRig (opt-in, per route).** Uploads only the stretch from the last highway turn to the site
+   (so where a drive starts never leaves the phone), with no account and no IP stored, reviewed like corrections. Needs a
+   line in the privacy statement before it ships.
+3. Counting "Navigate" taps on the server: not recommended. It is tracking, and 1 and 2 give better data.
+
 ## Gaps / ideas
 
 - AB: ~16% of rigs currently fall back to the bottom-hole LSD. They are recent November licences, because the AER hasn't posted the

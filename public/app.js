@@ -5,14 +5,25 @@ import { indexRig, matchRigs, queryTokens, uniqueEvents, sameEvent } from './sea
 import {
   loadSites, saveSites, mergeSites, cleanSite, newId, encodeShare, decodeShare,
   parseDirections, distanceIn, odometer, directionsText, routeLegs, stepIntent, MAX_WAYPOINTS,
-  directionsWarnings, parseLandmark, decodeMove,
+  directionsWarnings, parseLandmark, decodeMove, readingsToKm, looksLikeDirections,
 } from './sites.js';
+import { STATUSES, CONFIRM, STOP_MS, metresApart, restAt, stoppedFor, likelySite, rigReach, askKey } from './checkin.js';
 import { buildGraph, followDirections, fetchRoads, findStart, routeBox } from './follow.js';
 import { inAlberta, fetchAbRoadsCached, abToWays, mergeRoads, betterResult, AB_ROADS } from './abroads.js';
+import { inBC, fetchBcRoadsCached, bcToWays } from './bcroads.js';
 import { freshness as rigFreshness } from './fresh.js';
 import { applyAliases } from './aliases.js';
 import { rigMoves, rigMove, rigStamp } from './alerts.js';
 import { saveRouteOffline, routeTiles, MAX_ROUTE_TILES } from './offline.js';
+import {
+  newRecording, addFix, tripKm, makeTrack, trackLines, saveRecording, loadRecording, clearRecording, nextStep, saveOdometer, loadOdometer,
+} from './drive.js';
+import {
+  LAYERS, MIN_ZOOM, loadLayers, saveLayers, AB_WELLS, BC_WELLS, AB_WELL_STYLE, BC_WELL_STYLE, AB_BOUNDS, BC_BOUNDS,
+  NEW_WELL_COLOR, addBcLife, BC_ROADS, touchesAB, touchesBC, BC_ROAD_STYLE, BC_FAC, AB_FAC_STYLE, BC_FAC_STYLE,
+  facilityQueries, parseFacilities, nearestFacilities, nearness,
+  wellQueries, parseWells, nearestPad, POI_COLOR, BRAND_COLOR, isBrandFuel, cellsFor, describePoi,
+} from './layers.js';
 import { pickDeal } from './deals.js';
 
 /* global L */
@@ -44,17 +55,42 @@ let base = bases.street.addTo(map);
 // Alberta Township System grid, drawn by the Government of Alberta's public map service.
 const ATS = 'https://geospatial.alberta.ca/titan/rest/services/base/alberta_township_system/MapServer';
 // An ArcGIS map service drawn as map tiles (each tile is one export of that square).
+// keep(s, w, n, e): only squares it says yes to are asked for (a province's service, its own side of the border).
 const ExportLayer = L.TileLayer.extend({
+  _isValidTile(c) {
+    if (!L.TileLayer.prototype._isValidTile.call(this, c)) return false;
+    if (!this.options.keep) return true;
+    const b = this._tileCoordsToBounds(c);
+    return this.options.keep(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+  },
   getTileUrl(c) {
     const span = 40075016.68557849 / 2 ** c.z, o = 20037508.342789244;
     const x0 = -o + c.x * span, y1 = o - c.y * span, px = 256 * Math.min(2, Math.ceil(devicePixelRatio || 1));
-    return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}&f=image`;
+    return `${this.options.service}/export?bbox=${x0},${y1 - span},${x0 + span},${y1}&bboxSR=3857&imageSR=3857&size=${px},${px}&format=png32&transparent=true${this.options.layers ? '&layers=' + this.options.layers : ''}${this.options.dynamicLayers ? '&dynamicLayers=' + encodeURIComponent(this.options.dynamicLayers) : ''}${this.options.dpi ? '&dpi=' + 96 * px / 256 : ''}&f=image`;
   },
 });
-const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' }).addTo(map);
-// Alberta's access and facility roads: the lease roads OpenStreetMap is missing. Alberta only (the service is provincial).
-const leaseRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
-  attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
+const grid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats', attribution: 'ATS grid © Government of Alberta' });
+// Lease roads, the ones OpenStreetMap is missing: Alberta's access and facility roads, and the BC
+// Energy Regulator's oil and gas road permits, drawn in Alberta's colours (layers.js).
+const abRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
+  bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
+const bcRoads = new ExportLayer('', { service: BC_ROADS, dynamicLayers: BC_ROAD_STYLE, crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
+  bounds: BC_BOUNDS, keep: touchesBC, attribution: 'BC oil and gas roads © BC Energy Regulator' });
+const leaseRoads = L.layerGroup([abRoads, bcRoads]);
+// Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and
+// grey, drilled but not completed (last 12 months) big and green.
+// dpi matches the sharper picture asked for on high-density screens, so the dots stay full size.
+const wellOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells' };
+const wells = L.layerGroup([
+  new ExportLayer('', { ...wellOpts, service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' }),
+  new ExportLayer('', { ...wellOpts, service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
+]);   // (+ green dots for drilled-not-completed wells: drawPois, from GoToRig's server)
+// Facilities (batteries, compressors, plants…): teal squares, red outline where sour / H2S is on record.
+const facOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.fac, maxZoom: 19, className: 'facilities' };
+const facilities = L.layerGroup([
+  new ExportLayer('', { ...facOpts, service: AB_WELLS, dynamicLayers: AB_FAC_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Facilities © Gov. of Alberta, BC Energy Regulator' }),
+  new ExportLayer('', { ...facOpts, service: BC_FAC, dynamicLayers: BC_FAC_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
+]);
 map.attributionControl.setPrefix(false);
 
 // Rigs far apart stay single dots; a crowd of them (Grande Prairie, Drayton Valley) becomes one
@@ -79,21 +115,86 @@ document.querySelectorAll('[data-base]').forEach((b) => b.addEventListener('clic
   document.querySelectorAll('[data-base]').forEach((x) => x.classList.toggle('on', x === b));
   localStorage.setItem('rigs-base', b.dataset.base);
 }));
-$('#grid-toggle').addEventListener('click', (e) => {
-  const on = !map.hasLayer(grid);
-  on ? grid.addTo(map) : map.removeLayer(grid);
-  e.currentTarget.classList.toggle('on', on);
-});
-$('#roads-toggle').addEventListener('click', (e) => {
-  const on = !map.hasLayer(leaseRoads);
-  if (on && locked('roads')) { toast('The lease-road check is part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
-  on ? leaseRoads.addTo(map) : map.removeLayer(leaseRoads);
-  e.currentTarget.classList.toggle('on', on);
-  localStorage.setItem('rigs-roads', on ? '1' : '');
-  if (on && map.getZoom() < 10) toast('Lease roads show from closer in. Zoom in on an area.', 3000);
-});
-if (localStorage.getItem('rigs-roads')) $('#roads-toggle').click();
 if (localStorage.getItem('rigs-base') === 'sat') document.querySelector('[data-base="sat"]').click();
+$('#layers-open').addEventListener('click', () => (state.view.type === 'layers' ? goBack() : go({ type: 'layers' })));
+
+// ---------------------------------------------------------------- layers people tick on and off
+// Grid and lease roads (Alberta's services), wells (Alberta's and BC's services, as map pictures),
+// fuel and places to stay (OpenStreetMap, from GoToRig's server by map square). Chosen in "Map
+// layers" (the Layers button), remembered on this phone.
+const layersOn = loadLayers(localStorage);
+const NAMES = { grid: 'The township grid', roads: 'Lease roads', wells: 'Wells', fac: 'Facilities', fuel: 'Fuel stops', stop: 'Pullouts and rest stops', stay: 'Places to stay' };
+const POI_LAYERS = ['stay', 'stop', 'fuel'];   // drawn in this order (fuel on top)
+const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
+const poiLayer = L.layerGroup().addTo(map);
+const poiCells = { fuel: new Map(), stop: new Map(), stay: new Map(), new: new Map() };   // "lat/lon" -> rows | Promise
+function setLayer(k, on, { tell = false } = {}) {
+  if (k === 'roads' && on && locked('roads')) { toast('Lease roads are part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
+  layersOn[k] = on;
+  saveLayers(localStorage, layersOn);
+  const tile = { grid, roads: leaseRoads, wells, fac: facilities }[k];
+  if (tile) on ? tile.addTo(map) : map.removeLayer(tile);
+  if (k === 'grid') grid.bringToFront?.();
+  if (POI_LAYERS.includes(k) || k === 'wells') drawPois();
+  $('#layers-open').classList.toggle('on', LAYERS.some((x) => x !== 'grid' && layersOn[x]));
+  if (tell && on && map.getZoom() < MIN_ZOOM[k]) toast(`${NAMES[k]} show from closer in. Zoom in on an area.`, 3000);
+}
+function fetchCell(layer, key) {
+  const have = poiCells[layer].get(key);
+  if (have) return have;
+  const p = fetch(`api/places/${layer}/${key}`).then((r) => (r.ok ? r.json() : { items: [] })).then((j) => {
+    poiCells[layer].set(key, Array.isArray(j.items) ? j.items : []);
+  }).catch(() => { poiCells[layer].delete(key); });   // offline: try again next time the map moves
+  poiCells[layer].set(key, p);
+  return p;
+}
+let poiTimer = 0;
+function drawPois() {
+  clearTimeout(poiTimer);
+  poiTimer = setTimeout(() => {
+    poiLayer.clearLayers();
+    const z = map.getZoom(), b = map.getBounds().pad(0.15);
+    let drawn = 0;
+    // Wells drilled, not completed: big green dots over the wells layer's violet ones. Not tappable
+    // themselves: a tap there finds the pad, as on any well.
+    if (layersOn.wells && z >= MIN_ZOOM.wells) {
+      const keys = cellsFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+      const waiting = keys.map((k) => fetchCell('new', k)).filter((x) => x instanceof Promise);
+      if (waiting.length) Promise.all(waiting).then(() => drawPois());
+      for (const k of keys) {
+        for (const row of Array.isArray(poiCells.new.get(k)) ? poiCells.new.get(k) : []) {
+          if (b.contains([row[0], row[1]])) L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: z >= 14 ? 7 : 5.5, color: '#fff', weight: 1.5, fillColor: NEW_WELL_COLOR, fillOpacity: 1, interactive: false }).addTo(poiLayer);
+        }
+      }
+    }
+    for (const layer of POI_LAYERS) {
+      if (!layersOn[layer] || z < MIN_ZOOM[layer]) continue;
+      const keys = cellsFor(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+      const waiting = keys.map((k) => fetchCell(layer, k)).filter((x) => x instanceof Promise);
+      if (waiting.length) Promise.all(waiting).then(() => drawPois());
+      for (const k of keys) {
+        const rows = poiCells[layer].get(k);
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (drawn >= 800 || !b.contains([row[0], row[1]])) continue;
+          drawn++;
+          // UFA, Co-op and cardlocks: a bigger, darker fuel dot with a blue ring, to pick out at a glance.
+          const brand = layer === 'fuel' && isBrandFuel(row), r = z >= 13 ? 7 : 5.5;
+          L.circleMarker([row[0], row[1]], { renderer: poiRenderer, radius: brand ? r + 1.5 : r, color: brand ? POI_COLOR.fuel : '#fff', weight: brand ? 2.5 : 1.5,
+            fillColor: brand ? BRAND_COLOR : POI_COLOR[layer], fillOpacity: 1 })
+            .on('click', (e) => { L.DomEvent.stop(e); openPoi(layer, row); })
+            .addTo(poiLayer);
+        }
+      }
+    }
+  }, 120);
+}
+map.on('moveend', () => { if (layersOn.wells || POI_LAYERS.some((k) => layersOn[k])) drawPois(); });
+for (const k of LAYERS) if (layersOn[k]) setLayer(k, true);
+function openPoi(layer, row) {
+  const p = describePoi(layer, row);
+  go({ ...placeAt(p.lat, p.lon), poi: { layer, ...p } });
+}
 
 // ================================================================== helpers
 const ageDays = (d) => (Date.now() - new Date(d).getTime()) / 864e5;
@@ -174,10 +275,11 @@ async function loadData() {
   route();
   announceMoves();
   if (state.server) {
+    loadCheckins();
     fetch('api/config').then((r) => r.json()).then((c) => {
       state.config = c;
       showSupporter();
-      if (locked('roads') && map.hasLayer(leaseRoads)) { map.removeLayer(leaseRoads); $('#roads-toggle').classList.remove('on'); }
+      if (locked('roads') && layersOn.roads) setLayer('roads', false);
       recheckPro();
       // Re-draw only pages that show these settings (never a site being edited: it would lose the typing).
       const shows = ['list', 'rig', 'signup', 'pro'].includes(state.view.type) || (state.view.type === 'site' && c.pro?.features?.length && !state.view.edit && !panel().contains(document.activeElement));
@@ -205,6 +307,7 @@ async function quietSync() {
     const before = state.meta?.generated;
     const data = await fetchRigs({ cache: 'no-store' });
     loadAliases();
+    loadCheckins();
     if (data.generated !== before) {
       applyRigs(data); drawRigs();
       if (state.view.type === 'list' && document.activeElement !== q) render();
@@ -231,6 +334,7 @@ async function refresh(btn) {
     reg?.update().catch(() => {});
     const data = await fetchRigs({ cache: 'no-store' });
     loadAliases();
+    loadCheckins();
     lastSync = Date.now();
     const before = state.meta?.generated;
     applyRigs(data);
@@ -273,6 +377,15 @@ const visibleRigs = () => state.rigs.filter(isVisible);
 
 // ================================================================== search
 const q = $('#q');
+// Directions pasted into the search bar: keep their line breaks (the box flattens them) and start finding the site.
+q.addEventListener('paste', (e) => {
+  const t = e.clipboardData?.getData('text') || '';
+  if (!looksLikeDirections(t) || parseLocation(t)) { state.pasted = null; return; }
+  state.pasted = t;
+  setTimeout(() => findSiteFromDirections(t), 0);
+});
+const flat = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+const searchText = () => (state.pasted && flat(state.pasted) === flat(q.value) ? state.pasted : q.value);
 q.addEventListener('input', () => { $('#clear').hidden = !q.value; if (state.view.type !== 'list') state.view = { type: 'list' }; render(); });
 $('#clear').addEventListener('click', () => { q.value = ''; $('#clear').hidden = true; go({ type: 'list' }); q.focus(); });
 $('#search').addEventListener('submit', (e) => {
@@ -280,6 +393,7 @@ $('#search').addEventListener('submit', (e) => {
   hideKeyboard();
   const loc = parseLocation(q.value);
   if (loc) return goPlace(loc);
+  if (looksLikeDirections(q.value)) return findSiteFromDirections(searchText());
   const hits = searchRigs(q.value);
   if (hits.length === 1) go({ type: 'rig', id: hits[0].id });
   else if (hits.length) {
@@ -354,7 +468,7 @@ function drawSites() {
 function startPick(site, i) {
   state.pick = { id: site.id, i };
   const bar = $('#pickbar');
-  bar.querySelector('span').textContent = `Tap the map where step ${i + 1} happens`;
+  bar.querySelector('span').textContent = i < 0 ? 'Tap the map where the site is (Satellite helps)' : `Tap the map where step ${i + 1} happens`;
   bar.hidden = false;
   setSheet('mini');
 }
@@ -381,6 +495,8 @@ function go(view, { push = true } = {}) {
           : view.type === 'signup' ? '/#signup'
             : view.type === 'pro' ? '/#pro'
             : view.type === 'privacy' ? '/#privacy'
+              : view.type === 'layers' ? '/#layers'
+                : view.type === 'drive' ? `/#drive=${encodeURIComponent(view.id)}`
             : view.type === 'site' && !view.shared ? `/#site=${encodeURIComponent(view.id)}` : '/';
     if (location.pathname + location.hash !== url) history.pushState({ inApp: true }, '', url);
   }
@@ -415,7 +531,9 @@ function route() {
     return go({ type: 'pro', key: h.slice(4) }, { push: false });
   }
   if (h === 'privacy') return go({ type: 'privacy' }, { push: false });
+  if (h === 'layers') return go({ type: 'layers' }, { push: false });
   if (h.startsWith('site=') && siteById(h.slice(5))) return go({ type: 'site', id: h.slice(5) }, { push: false });
+  if (h.startsWith('drive=') && siteById(h.slice(6))) return go({ type: 'drive', id: h.slice(6) }, { push: false });
   if (raw.startsWith('import=')) {
     const incoming = decodeMove(raw.slice(7));
     history.replaceState(null, '', location.pathname + location.search);   // don't import twice on reload
@@ -449,12 +567,15 @@ function render() {
   const v = state.view;
   const rig = v.type === 'rig' && state.byId.get(v.id);
   document.title = rig ? `${rig.name}: rig location | GoToRig` : HOME_TITLE;
+  if (v.type !== 'drive') leaveDrive();
+  if (v.type === 'drive') return renderDrive(siteById(v.id), v);
   if (v.type === 'rig') return renderRig(state.byId.get(v.id));
   if (v.type === 'place') return renderPlace(v);
   if (v.type === 'sites') return renderSites();
   if (v.type === 'signup') return renderSignup();
   if (v.type === 'pro') return renderPro(v);
   if (v.type === 'privacy') return renderPrivacy();
+  if (v.type === 'layers') return renderLayers();
   if (v.type === 'site') return renderSite(v.shared || siteById(v.id), v);
   renderList();
 }
@@ -474,6 +595,11 @@ function renderList() {
     const g = locate(loc);
     html += `<button class="item goto" data-goto><span class="main"><div class="title">${g ? 'Go to ' + esc(g.label) : 'Not on the grid'}</div>
       <div class="sub">${loc.type === 'dls' && !loc.m ? 'Add a meridian (W4, W5, W6)' : g && !g.exact ? 'Estimated — outside Alberta survey data' : 'Show on map'}</div></span><span class="side">↵</span></button>`;
+  }
+  if (text && !loc && looksLikeDirections(text)) {
+    const n = parseDirections(searchText()).length;
+    html += `<button class="item goto" data-dirs><span class="main"><div class="title">🧭 Find the site from these directions</div>
+      <div class="sub">${n} step${n === 1 ? '' : 's'} · follows them on the road map and saves the site</div></span><span class="side">↵</span></button>`;
   }
   if (!text) {
     html += `<div class="toprow">
@@ -497,6 +623,7 @@ function renderList() {
   html += footer({ card: true, ad: true, near: map.getZoom() >= 8 ? { lat: map.getCenter().lat, lon: map.getCenter().lng } : null });
   panel().innerHTML = html;
   on('[data-goto]', 'click', () => loc && goPlace(loc, text));
+  on('[data-dirs]', 'click', () => findSiteFromDirections(searchText()));
   on('[data-sites]', 'click', () => go({ type: 'sites' }));
   on('[data-more]', 'click', () => { const y = panel().scrollTop; state.listMax += LIST_STEP; render(); panel().scrollTop = y; });
   on('[data-signup-open]', 'click', () => go({ type: 'signup' }));
@@ -621,7 +748,7 @@ function renderRig(r) {
     <h2>${esc(r.name)}</h2>
     <div class="status" title="Freshness ${fr.score}/100"><span class="dot ${f}"></span>${esc(r.activity)} · ${ago(r.date)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)}` : ''}</div>
     <div class="loc">${esc(r.loc || '')}<small>${r.acc === 'surface' ? 'Surface location' : r.acc === 'pad' ? 'Pad of its last well' : 'Bottom-hole location'} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</small>${alt}</div>
-    ${movedNote}${accNote}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
+    ${movedNote}${accNote}${checkSlot(p, rigReach(r.acc), { rigId: r.id, label: `${r.name} · ${r.loc || ''}`, what: r.name })}${r.acc === 'crew' ? `<div class="note">Spot corrected by a crew ${ago(r.crewAt)}${r.crewNote ? `: “${esc(r.crewNote)}”` : ''}.</div>` : ''}
     ${actionButtons(p, r.loc || '')}
     ${state.server ? (state.view.fix ? correctionForm(`<div class="note">Send this as ${esc(r.name)}’s real spot: <b>${state.view.fix.lat.toFixed(5)}, ${state.view.fix.lon.toFixed(5)}</b></div>
       <label class="field">Anything to add? (optional)<input name="note" maxlength="300" placeholder="e.g. lease is on the north side of the road"></label>`)
@@ -667,24 +794,103 @@ function renderPlace(v) {
   if (loc.type !== 'nts' && where.nts) other.push(`NTS ${formatNTS(where.nts)}`);
   const near = state.rigs.map((r) => ({ r, d: distKm(p, r) })).filter((x) => x.d < 25).sort((a, b) => a.d - b.d).slice(0, 5);
   const d = state.me ? distKm(state.me, p) : null;
+  const name = v.well?.wells[0]?.name || v.fac?.[0]?.name || v.poi?.name || g.label;
+  const looking = v.wellLookup && `Looking for ${[v.wellLookup.wells && 'a well', v.wellLookup.fac && 'a facility'].filter(Boolean).join(' or ')} here…`;
   panel().innerHTML = `<div class="card">
     <button class="back" data-back>‹ Rigs</button>
+    ${v.well ? wellCard(v.well) : ''}${v.fac ? facCard(v.fac, !!v.well) : ''}${!v.well && !v.fac && v.poi ? poiCard(v.poi) : ''}
+    ${looking ? `<div class="note">${looking}</div>` : v.wellMiss ? `<div class="note">${esc(v.wellMiss)}</div>` : ''}
     <div class="loc">${esc(g.label)}<small>${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}${d != null ? ` · ${fmtKm(d)} ${bearing(state.me, p)} of you` : ''}</small>
       ${other.map((o) => `<small>${esc(o)}</small>`).join('')}</div>
     ${g.exact === false ? '<div class="note">Estimated from the surrounding survey grid (outside Alberta’s published data).</div>' : ''}
     ${loc.type === 'dls' && !loc.lsd ? '<div class="note">Centre of the ' + (loc.qs ? 'quarter' : 'section') + '. Add an LSD for a tighter spot.</div>' : ''}
+    ${checkSlot(p, 300, { label: placeLabel(p.lat, p.lon), what: name })}
     ${actionButtons(p, g.label)}
     ${near.length ? `<h3>Rigs nearby</h3><ul class="list">${near.map(({ r }) => rigItem(r)).join('')}</ul>` : ''}
     ${footer()}
     ${navBar(gmapsNav(p))}
   </div>`;
-  bindActions(g.label, { name: g.label, lat: g.lat, lon: g.lon, loc: g.label });
+  bindActions(name, { name, lat: g.lat, lon: g.lon, loc: g.label });
   bindRigItems();
   if (g.ring) L.polygon(g.ring.map(([x, y]) => [y, x]), { color: '#ff7a1a', weight: 2.5, fillOpacity: 0.15, interactive: false }).addTo(focusLayer);
   else L.circleMarker([g.lat, g.lon], { radius: 10, color: '#ff7a1a', weight: 3, fillOpacity: 0.3, interactive: false }).addTo(focusLayer);
   const zoom = loc.type === 'latlon' ? 15 : loc.type === 'nts' ? (loc.q ? 15 : 14) : loc.lsd ? 15 : loc.qs ? 14 : 13;
   flyTo(p, zoom);
   if (loc.type === 'dls' && navigator.onLine) refineExact(loc, v);
+}
+
+// A tapped well pad (layers.js): every well at that surface spot.
+function wellCard(pad) {
+  const n = pad.wells.length, shown = pad.wells.slice(0, 6), waiting = pad.wells.filter((w) => w.waiting).length;
+  const src = pad.prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  const dates = (w) => [w.drilled && `drilled ${w.drilled}`, w.spud && `spud ${w.spud}`, w.released && `rig released ${w.released}`,
+    w.completed && `completed ${w.completed}`, !w.released && w.since && `status since ${w.since}`].filter(Boolean).map(esc).join(' · ');
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch wells"></span>${n > 1 ? `${n} wells on this pad` : 'Well'} · ${pad.prov === 'ab' ? 'Alberta' : 'BC'}</div>
+    <h2>${esc(pad.wells[0].name || pad.wells[0].id)}</h2>
+    ${waiting ? `<div class="tags"><span class="tag new">${waiting === n ? 'Drilled, not completed yet' : `${waiting} of ${n} drilled, not completed yet`}</span></div>` : ''}
+    <ul class="wells">${shown.map((w) => `<li class="${w.gone ? 'gone' : ''}"><b>${esc(w.id)}</b> ${esc(w.status)}${w.detail ? ` · ${esc(w.detail)}` : ''}
+      <small>${esc(w.operator)}${dates(w) ? ` · ${dates(w)}` : ''}</small>${w.waiting ? '<small class="new">No completion on record yet</small>' : ''}</li>`).join('')}</ul>
+    ${n > shown.length ? `<div class="hint">and ${n - shown.length} more on this pad</div>` : ''}
+    <small class="src">Well data: ${src}. Check with the operator before you go.</small>
+  </div>`;
+}
+// Tapped facilities (layers.js): under a well card ("At this site"), or on their own.
+function facCard(list, underWell) {
+  const shown = list.slice(0, 6), prov = list[0].prov;
+  const src = prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch fac"></span>${underWell ? 'Facilities at this site' : list.length > 1 ? `${list.length} facilities here` : 'Facility'} · ${prov === 'ab' ? 'Alberta' : 'BC'}</div>
+    ${underWell ? '' : `<h2>${esc(list[0].name || list[0].type)}</h2>`}
+    <ul class="wells">${shown.map((f) => `<li><b>${esc(f.type)}</b> ${esc(f.id)}${f.status ? ` · ${esc(f.status)}` : ''}
+      <small>${esc(f.operator)}${f.since ? ` · ${prov === 'ab' ? 'licensed' : 'approved'} ${esc(f.since)}` : ''}</small>
+      ${f.sour ? `<small class="sour">${f.h2s ? `H₂S on record: up to ${esc(f.h2s)}%` : 'Sour gas (H₂S) on record'}. Follow the site’s H₂S plan.</small>` : ''}</li>`).join('')}</ul>
+    ${list.length > shown.length ? `<div class="hint">and ${list.length - shown.length} more here</div>` : ''}
+    <small class="src">Facility data: ${src}. Check with the operator before you go.</small>
+  </div>`;
+}
+// A tapped fuel stop, pullout or place to stay (OpenStreetMap; BC's rest area list).
+function poiCard(p) {
+  const from = p.bcRest ? 'From BC’s Ministry of Transportation rest area list.'
+    : `From OpenStreetMap${p.layer === 'fuel' ? '; diesel, DEF and hours where someone has added them' : ''}.`;
+  return `<div class="feature">
+    <div class="kicker"><span class="swatch ${p.layer}"></span>${esc(p.type)}</div>
+    <h2>${esc(p.name)}</h2>
+    ${p.bits.length ? `<div class="tags">${p.bits.map((b) => `<span class="tag">${esc(b)}</span>`).join('')}</div>` : ''}
+    ${p.phone ? `<a class="btn wide" href="tel:${esc(p.phone.replace(/[^+\d]/g, ''))}">Call ${esc(p.phone)}</a>` : ''}
+    <small class="src">${from}
+      ${p.osmUrl ? `<a href="${esc(p.osmUrl)}" target="_blank" rel="noopener">Wrong or closed? Fix it on OpenStreetMap</a>` : ''}</small>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Map layers
+const LAYER_INFO = {
+  grid: ['Township grid', 'Alberta’s sections and LSDs drawn on the map.', 'Government of Alberta'],
+  roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
+  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  fuel: ['Fuel stops', 'Gas stations and truck stops. UFA, Co-op and cardlocks are the bigger dark dots. Tap one for diesel, DEF, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
+  stop: ['Pullouts and rest stops', 'Rest areas, highway service stops, pullouts, brake checks and chain-up areas. BC rest areas show toilets, room for big trucks and season.', 'OpenStreetMap · BC Ministry of Transportation (OGL-BC)'],
+  stay: ['Places to stay', 'Hotels, motels, B&Bs, hostels, RV parks and campgrounds. Work camps aren’t on OpenStreetMap, so they don’t show.', 'OpenStreetMap'],
+};
+function renderLayers() {
+  const z = map.getZoom();
+  panel().innerHTML = `<div class="card">
+    <button class="back" data-back>‹ Rigs</button>
+    <h2>Map layers</h2>
+    <p class="lead">Tick what you want on the map. The rigs are always on.</p>
+    <ul class="layer-list">${LAYERS.map((k) => {
+    const [title, what, src] = LAYER_INFO[k];
+    return `<li><label class="layer-row"><input type="checkbox" data-layer="${k}" ${layersOn[k] ? 'checked' : ''}>
+      <span class="swatch ${k}" aria-hidden="true"></span>
+      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
+  }).join('')}</ul>
+    <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
+      fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
+    ${footer()}
+  </div>`;
+  on('[data-back]', 'click', goBack);
+  on('[data-layer]', 'change', (el) => setLayer(el.dataset.layer, el.checked, { tell: true }));
 }
 
 // ---------------------------------------------------------------- My sites list
@@ -773,6 +979,7 @@ function renderSite(s, v) {
       <div class="actions">
         ${!a.ok && a.pending?.pins.some(Boolean) ? '<button class="btn small" data-auto-use>Use these pins anyway</button>' : ''}
         <button class="btn small" data-sat>Satellite view</button>
+        ${a.found ? '<button class="btn small" data-move-site>Move the ★</button>' : ''}
         <button class="btn small" data-auto-hide>Hide</button></div></div>` : '';
 
   const pasteBox = `<label class="field">Type or paste directions
@@ -814,10 +1021,14 @@ function renderSite(s, v) {
         + `<a class="btn" href="${gmapsNav(s)}" target="_blank" rel="noopener">Direct, no route</a>`
     : ''}
       <a class="btn" href="${gmapsView(s)}" target="_blank" rel="noopener">Open pin</a>
+      ${shared ? '' : '<button class="btn" data-drive>🛣 Lease road view</button>'}
       ${locked('cards') ? `<button class="btn" data-pro-open>Share site ${PRO_TAG}</button>` : '<button class="btn" data-share-site>Share site</button>'}
       <button class="btn" data-copy-dir>Copy as text</button>
       ${s.rigId && state.byId.has(s.rigId) ? `<button class="btn" data-rig="${esc(s.rigId)}">Rig: ${esc(state.byId.get(s.rigId).name)}</button>` : ''}
     </div>
+    ${checkSlot(s, 400, { rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name })}
+    ${!shared && drive.rec?.siteId === s.id ? '<div class="note rec">● Recording your drive to this site. Open the Lease road view to stop and save it.</div>' : ''}
+    ${s.track ? `<div class="note">${shared ? 'Includes a drive recorded to this site' : 'Recorded drive'}: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''}. It's the blue line on the map.</div>` : ''}
     ${legs.length > 1 ? `<div class="note">Google Maps takes ${MAX_WAYPOINTS} stops per trip, so this route is split into ${legs.length} legs. Open the next leg when you reach its first pin.</div>` : ''}
     ${pts ? '<div class="note">If Google Maps opens in a browser instead of the app, it only follows the first 3 points.</div>' : ''}
     <h3>Notes</h3>
@@ -841,6 +1052,7 @@ function renderSite(s, v) {
   on('[data-back]', 'click', () => go({ type: shared ? 'list' : 'sites' }));
   on('[data-rig]', 'click', (b) => go({ type: 'rig', id: b.dataset.rig }));
   on('[data-copy-dir]', 'click', () => copyText(directionsText(s), 'Directions copied'));
+  on('[data-drive]', 'click', () => go({ type: 'drive', id: s.id }));
   on('[data-moved-ok]', 'click', () => { Object.assign(s, rigStamp(moved.rig), { movedSeen: moved.rig.date }); touch(s); render(); });
   on('[data-offline]', 'click', (b) => offlineRoute(s, b));
   on('[data-teach]', 'click', () => { v.teach = true; render(); });
@@ -925,12 +1137,182 @@ function renderSite(s, v) {
   on('[data-pick]', 'click', (b) => startPick(s, +b.dataset.pick));
   on('[data-auto]', 'click', (b) => autoPins(s, v, b));
   on('[data-auto-hide]', 'click', () => { v.auto = null; render(); });
+  on('[data-move-site]', 'click', () => startPick(s, -1));
   on('[data-sat]', 'click', () => document.querySelector('[data-base="sat"]')?.click());
   on('[data-auto-use]', 'click', () => {
     applyPins(s, v.auto.pending);
     v.auto = { ...v.auto, ok: true, placed: v.auto.pending.pins.filter(Boolean).length, pending: null };
     touch(s); render();
   });
+}
+
+// ---------------------------------------------------------------- Lease road view
+// For the last part of the trip, off the highway: your position on the lease roads layer, the
+// site, the typed route by odometer, and a recording of the drive kept with the site (drive.js).
+// The recording stays on this phone; it goes along only when the site is shared or backed up.
+// A web page only gets your location while it's on screen, so this works with GoToRig in front.
+const drive = {
+  rec: loadRecording(),   // a recording in progress (survives a reload), for rec.siteId
+  odo: loadOdometer(), wake: null, roadsAdded: false, saved: 0, live: null, err: '',
+};
+const dayText = (t) => new Date(t).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' });
+const TRACK_STYLE = [{ color: '#fff', weight: 7, opacity: 0.85 }, { color: '#2563eb', weight: 4, opacity: 1 }];
+/** A recorded drive in blue on a white casing (visible on satellite too); returns something to update it with. */
+function drawTrack(lines, layer, faded = false) {
+  const casing = L.polyline(lines, { ...TRACK_STYLE[0], opacity: faded ? 0.35 : TRACK_STYLE[0].opacity, interactive: false }).addTo(layer);
+  const line = L.polyline(lines, { ...TRACK_STYLE[1], opacity: faded ? 0.45 : 1, interactive: false }).addTo(layer);
+  return { setLatLngs: (l) => { casing.setLatLngs(l); line.setLatLngs(l); } };
+}
+async function wakeOn() {
+  if (!navigator.wakeLock || (drive.wake && !drive.wake.released)) return;
+  try { drive.wake = await navigator.wakeLock.request('screen'); } catch { /* battery saver, or not allowed */ }
+}
+document.addEventListener('visibilitychange', () => {   // the screen lock ends when you leave the page; take it back on return
+  if (document.visibilityState === 'visible' && state.view.type === 'drive') wakeOn();
+  if (document.visibilityState === 'hidden') keepRecording(true);   // the phone may close a page it put in the background
+});
+addEventListener('pagehide', () => keepRecording(true));
+function leaveDrive() {
+  if (drive.wake && !drive.wake.released) drive.wake.release().catch(() => {});
+  drive.wake = null;
+  if (drive.roadsAdded && !layersOn.roads) map.removeLayer(leaseRoads);
+  drive.roadsAdded = false;
+  drive.live = null;
+}
+function keepRecording(force) {
+  if (!force && Date.now() - drive.saved < 5000) return;
+  drive.saved = Date.now();
+  if (drive.rec) saveRecording(drive.rec);
+  if (drive.odo.last) saveOdometer(drive.odo);
+}
+function setOdometer(km) {
+  drive.odo = newRecording(state.view.id); drive.odo.km = km;
+  if (state.meFix) addFix(drive.odo, state.meFix, { keep: false });
+  keepRecording(true);
+  driveReadout();
+}
+
+function renderDrive(s, v) {
+  if (!s) return go({ type: 'sites' }, { push: false });
+  if (!map.hasLayer(leaseRoads)) { leaseRoads.addTo(map); drive.roadsAdded = true; }
+  if (!v.fitted && sheet.classList.contains('full')) setSheet('');   // leave room for the map
+  if (drive.odo.siteId !== s.id) drive.odo = newRecording(s.id);    // a trip to another site starts at km 0
+  wakeOn();
+  if (!startWatch()) drive.err = 'This browser can’t give GoToRig your location.';
+  v.follow ??= true;
+  const rec = drive.rec, other = rec && rec.siteId !== s.id ? siteById(rec.siteId) : null;
+  const mine = rec && rec.siteId === s.id;
+  const { starts } = odometer(s.route.steps);
+  const steps = s.route.steps;
+
+  panel().innerHTML = `<div class="card drive">
+    <div class="drive-head"><button class="back" data-back>‹ ${esc(s.name)}</button><span>Lease road view</span></div>
+    <div class="readout">
+      <div><small>To the site</small><b data-to-site>…</b></div>
+      <div><small>Trip km</small><b data-trip>${(Math.round(tripKm(drive.odo) * 10) / 10).toFixed(1)}</b></div>
+    </div>
+    <div class="next" data-next></div>
+    <div class="note" data-gps>${drive.err ? esc(drive.err) : state.me ? '' : 'Finding you…'}</div>
+    <div class="actions">
+      ${other ? `<div class="note wide">You’re recording a drive to ${esc(other.name)}. Stop it there before recording this one.</div>
+        <button class="btn wide" data-goto-rec>Go to ${esc(other.name)}</button>`
+    : mine ? `<button class="btn primary stop" data-rec-stop>■ Stop and save to this site</button>
+        <div class="note rec wide" data-rec>● Recording</div>`
+      : `<button class="btn primary" data-rec-start>● Record this drive</button>`}
+      <button class="btn small" data-reset>Reset km to 0</button>
+      <button class="btn small" data-follow ${v.follow ? 'hidden' : ''}>◎ Follow me</button>
+      ${mine ? '<button class="btn small" data-rec-discard>Discard recording</button>' : ''}
+    </div>
+    ${v.undo ? `<div class="note">${esc(v.undo.text)} <button class="link" data-undo>Undo</button></div>` : ''}
+    ${s.track && !mine ? `<div class="note">Saved drive: ${fmtKm(s.track.km)}${s.track.at ? `, ${dayText(s.track.at)}` : ''} (the blue line).
+      <button class="link" data-track-del>Delete it</button></div>` : ''}
+    ${steps.length ? `<h3>Route by odometer</h3><p class="hint">At a turn? Tap it to set the trip km there.</p>
+      <ol class="route drive-steps">${steps.map((st, i) => `<li><button type="button" class="steprow" data-at-step="${i}">
+        <span class="km">${odo(starts[i])}</span><span class="txt"><b>${i + 1}.</b> ${esc(st.text)}</span></button></li>`).join('')}</ol>` : ''}
+    <p class="hint">Lease roads stay on while this view is open (Alberta’s and the BC Energy Regulator’s, many missing from Google and OpenStreetMap).
+      Start recording at the highway turn-off; the screen stays on. Keep GoToRig on screen while you drive: a phone only gives
+      a web page your location while it’s in front. The recording stays on this phone, saved with the site, and goes along
+      only if you share the site. Set it up before you roll.</p>
+  </div>`;
+
+  // map: the site, its pins, the saved drive and the one being recorded
+  drawSiteRoute(s, { noTrack: true });
+  drawTrack(trackLines(s.track), focusLayer, mine);
+  drive.live = mine ? drawTrack(rec.segs.filter((x) => x.length), focusLayer) : null;
+  if (!v.fitted) {
+    v.fitted = true;
+    if (state.me && v.follow) followMe(true);
+    else fitSite(s);
+  }
+  driveReadout();
+
+  on('[data-back]', 'click', goBack);
+  on('[data-goto-rec]', 'click', () => go({ type: 'drive', id: other.id }));
+  on('[data-rec-start]', 'click', () => {
+    drive.rec = newRecording(s.id);
+    if (state.me && state.meFix) addFix(drive.rec, state.meFix);
+    keepRecording(true);
+    v.undo = null;
+    render();
+  });
+  on('[data-rec-stop]', 'click', () => {
+    const track = makeTrack(drive.rec.segs);
+    drive.rec = null; clearRecording();
+    if (!track) { toast('Too short to keep (under 100 m). Nothing was saved.', 4000); return render(); }
+    v.undo = s.track ? { text: `Saved, replacing the drive from ${s.track.at ? dayText(s.track.at) : 'before'}.`, track: s.track } : null;
+    s.track = track; touch(s);
+    toast(`Drive saved to ${s.name}: ${fmtKm(track.km)}`, 3500);
+    render();
+  });
+  on('[data-rec-discard]', 'click', (b) => {
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again to discard'; setTimeout(() => { b.textContent = 'Discard recording'; delete b.dataset.sure; }, 4000); return; }
+    drive.rec = null; clearRecording(); render();
+  });
+  on('[data-track-del]', 'click', () => { v.undo = { text: 'Saved drive deleted.', track: s.track }; s.track = null; touch(s); render(); });
+  on('[data-undo]', 'click', () => { s.track = v.undo.track; v.undo = null; touch(s); render(); });
+  on('[data-reset]', 'click', () => setOdometer(0));
+  on('[data-at-step]', 'click', (b) => {
+    const i = +b.dataset.atStep;
+    setOdometer(starts[i]);
+    toast(`Trip km set to ${starts[i].toFixed(1)}: step ${i + 1}`);
+  });
+  on('[data-follow]', 'click', () => { v.follow = true; followMe(true); driveReadout(); });
+}
+map.on('dragstart', () => {   // moving the map yourself stops it following you
+  if (state.view.type !== 'drive' || !state.view.follow) return;
+  state.view.follow = false;
+  const b = panel().querySelector('[data-follow]'); if (b) b.hidden = false;
+});
+function followMe(jump) {
+  if (!state.me) return;
+  const z = jump ? Math.max(map.getZoom(), 15) : map.getZoom(), narrow = innerWidth < 820;
+  const target = map.unproject(map.project([state.me.lat, state.me.lon], z).add(narrow ? [0, sheet.offsetHeight / 2] : [-210, 0]), z);
+  map.setView(target, z, { animate: !jump });
+}
+/** Update the numbers in place (no re-render on every GPS fix: buttons stay put under a thumb). */
+function driveReadout() {
+  const v = state.view;
+  if (v.type !== 'drive') return;
+  const s = siteById(v.id), p = panel(), set = (sel, html) => { const el = p.querySelector(sel); if (el) el.innerHTML = html; };
+  if (!s) return;
+  const trip = tripKm(drive.odo), { starts, total } = odometer(s.route.steps);
+  set('[data-trip]', (Math.round(trip * 10) / 10).toFixed(1));
+  if (state.me) {
+    const d = distKm(state.me, s);
+    set('[data-to-site]', d < 0.15 ? 'You’re there' : `${fmtKm(d)} <span>${bearing(state.me, s)}</span>`);
+  }
+  const acc = state.meFix?.accuracy;
+  set('[data-gps]', drive.err ? esc(drive.err) : !state.me ? 'Finding you…'
+    : acc > 50 ? `Weak GPS (±${Math.round(acc)} m): km and recording wait for a better fix.` : `GPS ±${Math.round(acc)} m${v.follow ? '' : ' · not following you (tap Follow me)'}`);
+  if (s.route.steps.length) {
+    const n = nextStep(starts, trip);
+    const st = n && s.route.steps[n.i];
+    const pin = st?.lat != null && state.me ? ` · pin ${fmtKm(distKm(state.me, st))} ${bearing(state.me, st)}` : '';
+    set('[data-next]', n ? `<small>Next</small><b>${n.i + 1}. ${esc(st.text)}</b><span>at ${odo(starts[n.i])}, ${n.inKm < 0.05 ? 'now' : `in ${fmtKm(n.inKm)}`}${pin}</span>`
+      : `<small>Every turn is behind you</small><span>Site at about ${odo(total)}${total > trip ? `, in ${fmtKm(total - trip)}` : ''}</span>`);
+    p.querySelectorAll('[data-at-step]').forEach((b) => b.classList.toggle('on', +b.dataset.atStep === n?.i));
+  }
+  if (drive.rec?.siteId === s.id) set('[data-rec]', `● Recording · ${fmtKm(drive.rec.km)} · ${drive.rec.n} points`);
 }
 
 // ---- 🧭 Place pins for me: follow the typed steps on OpenStreetMap roads (follow.js)
@@ -986,19 +1368,25 @@ async function autoPins(s, v, btn) {
     // Alberta's own road map has many lease roads OpenStreetMap lacks: load it alongside, use it if OSM alone falls short.
     const ab = inAlberta(s.lat, s.lon) || inAlberta(...start)
       ? fetchAbRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
+    // BC's oil and gas roads (BC Energy Regulator), the same way.
+    const bc = inBC(s.lat, s.lon) || inBC(...start)
+      ? fetchBcRoadsCached(routeBox(start, [s.lat, s.lon], total)).catch(() => null) : Promise.resolve(null);
     const { osm } = await fetchRoads(start, [s.lat, s.lon], total);
     clearInterval(tick);
     say('Following your steps…');
     await new Promise((r) => setTimeout(r, 30));   // let the label paint before the search runs
     let r = followDirections(buildGraph(osm), typed, start, [s.lat, s.lon]);
     if (!r.ok) {
-      say('Checking Alberta’s lease-road map…');
-      const feats = await ab;
-      if (feats?.length) {
+      say('Checking the lease-road maps…');
+      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
+      if (abFeats?.length || bcFeats?.length) {
         await new Promise((ok) => setTimeout(ok, 30));
-        const merged = mergeRoads(osm, abToWays(feats));
+        let merged = { osm };
+        const from = [];
+        if (abFeats?.length) { merged = mergeRoads(merged.osm, abToWays(abFeats)); from.push('Alberta’s access-road map'); }
+        if (bcFeats?.length) { merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' }); from.push('the BC Energy Regulator’s road permits'); }
         const r2 = followDirections(buildGraph(merged.osm), typed, start, [s.lat, s.lon]);
-        if (r2.ok) r2.notes = ['Some roads came from Alberta’s access-road map (not on OpenStreetMap).', ...r2.notes];
+        if (r2.ok) r2.notes = [`Some roads came from ${from.join(' and ')} (not on OpenStreetMap).`, ...r2.notes];
         r = betterResult(r, r2);
       }
     }
@@ -1024,10 +1412,13 @@ async function offlineRoute(s, btn) {
   const pins = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
   const line = v.auto?.line?.length ? v.auto.line : [...pins, [s.lat, s.lon]];
   const spots = [...pins, [s.lat, s.lon]];
-  const street = routeTiles(line, { spots }).map(OSM_TILE);
-  const ab = spots.some(([la, lo]) => inAlberta(la, lo));
-  const extra = ab ? routeTiles(line, { zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
-    grid.getTileUrl(t), ...(map.hasLayer(leaseRoads) ? [leaseRoads.getTileUrl(t)] : [])]) : [];
+  const tracks = trackLines(s.track);   // the recorded drive: the real road, so its tiles are the ones you'll need
+  const tiles = (opts) => { const seen = new Set(); return [line, ...tracks].flatMap((l) => routeTiles(l, opts)).filter((t) => { const k = `${t.z}/${t.x}/${t.y}`; return !seen.has(k) && seen.add(k); }); };
+  const street = tiles({ spots }).map(OSM_TILE);
+  const ab = spots.some(([la, lo]) => inAlberta(la, lo)), bc = spots.some(([la, lo]) => inBC(la, lo));
+  const roadsOn = layersOn.roads || map.hasLayer(leaseRoads);
+  const extra = ab || (bc && roadsOn) ? tiles({ zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
+    ...(ab ? [grid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
   let urls = [...street, ...extra];
   if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
   btn.disabled = true;
@@ -1040,6 +1431,7 @@ async function offlineRoute(s, btn) {
 
 function drawSiteRoute(s, v = {}) {
   const pts = s.route.steps.map((st, i) => ({ ...st, n: i + 1 })).filter((st) => st.lat != null);
+  if (!v.noTrack) drawTrack(trackLines(s.track), focusLayer);   // a drive recorded in the Lease road view: solid blue
   // The roads the app followed (only after 🧭, not saved): solid, so it reads as "the route".
   if (v.auto?.line?.length) {
     L.polyline(v.auto.line, { color: v.auto.ok ? '#ff7a1a' : '#e5484d', weight: 5, opacity: 0.85, interactive: false }).addTo(focusLayer);
@@ -1059,6 +1451,7 @@ function drawSiteRoute(s, v = {}) {
 function fitSite(s, v = {}) {
   const pts = s.route.steps.filter((st) => st.lat != null).map((st) => [st.lat, st.lon]);
   if (v.auto?.line?.length) pts.push(...v.auto.line.filter((_, i) => i % 10 === 0));
+  for (const l of trackLines(s.track)) pts.push(...l.filter((_, i) => i % 5 === 0), l.at(-1));
   if (!pts.length) return flyTo(s, 14);
   fitPoints([...pts, [s.lat, s.lon]], 15);
 }
@@ -1284,15 +1677,21 @@ function renderPrivacy() {
     <p class="lead">GoToRig needs no account and has no Google tag, no ad networks and no ad tracking.</p>
     <h3>On your phone</h3>
     <p>Your saved sites, routes, notes and settings stay in this browser on your phone. GoToRig doesn’t get a copy.
-      Your location, when you tap the locate button, is used on your phone to show where you are.</p>
+      Your location, when you tap the locate button or open the Lease road view, is used on your phone to show where you are.
+      A drive you record there is kept with that site on your phone, and goes to someone else only if you share the site.</p>
     <h3>What GoToRig keeps</h3>
     <p>If you sign up for news: your email address and the date, used only for GoToRig news, never shared or sold.
-      If you send a rig correction: what you sent. GoToRig doesn’t store IP addresses.</p>
+      If you send a rig correction: what you sent. If you answer “Is this an active site?”: the site, your answer, any note
+      you add (shown to everyone who opens that site), and a random number your phone made for GoToRig, so it can tell
+      when three different phones agree. Your location is only used to check you’re near the site, and isn’t kept.
+      GoToRig doesn’t store IP addresses.</p>
     <h3>Visit counts</h3>
     <p>GoToRig uses Cloudflare Web Analytics to count visits and page load times. It uses no cookies and doesn’t follow you to other sites.</p>
     <h3>Maps and hosting</h3>
-    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta, and road data from OpenStreetMap services,
-      so those servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
+    <p>Map pictures come from OpenStreetMap, Esri and the Government of Alberta (and, with the lease roads, wells or facilities layers on,
+      the BC Energy Regulator), and road data from OpenStreetMap services (and, for routes in BC, the BC Energy Regulator).
+      Tapping the map with wells or facilities on asks those governments’ map services what is at that spot.
+      All of these servers see the requests your phone makes, as with any website. GoToRig runs on Railway behind Cloudflare,
       which keep their usual short-lived server logs.</p>
     <h3>Contact</h3>
     <p>To have your email or anything you sent removed, or for any privacy question, email
@@ -1346,6 +1745,12 @@ map.on('click', (e) => {
     endPick();
     return render();
   }
+  if (state.pick?.i === -1) {
+    const s = siteById(state.pick.id);
+    if (s) { s.lat = lat; s.lon = lng; s.loc = placeLabel(lat, lng); touch(s); toast('Site moved'); }
+    endPick();
+    return render();
+  }
   if (state.pick) {
     const s = siteById(state.pick.id), st = s?.route.steps[state.pick.i];
     if (st) { st.lat = lat; st.lon = lng; st.auto = false; touch(s); toast(`Step ${state.pick.i + 1} point set`); }
@@ -1353,12 +1758,66 @@ map.on('click', (e) => {
     return render();
   }
   if (!state.gridReady) return;
-  const w = describePoint(lat, lng);
-  const loc = w.dls ? { ...w.dls } : w.nts ? w.nts : { type: 'latlon', lat, lon: lng };
-  const g = locate(loc) || { lat, lon: lng, label: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, exact: true };
-  // navigate to the tapped point itself, not the LSD centre
-  go({ type: 'place', loc, g: { ...g, lat, lon: lng, ring: g.ring }, query: `${lat.toFixed(5)},${lng.toFixed(5)}` });
+  const z = map.getZoom();
+  const look = { wells: layersOn.wells && z >= MIN_ZOOM.wells && navigator.onLine, fac: layersOn.fac && z >= MIN_ZOOM.fac && navigator.onLine };
+  const v = { ...placeAt(lat, lng), wellLookup: look.wells || look.fac ? look : null };
+  go(v);   // (this starts flying in, so the tap size below uses the zoom they tapped at)
+  if (v.wellLookup) findOilfieldAt(v, lat, lng, z, look);
 });
+/** A place view at a point (the LSD around it, but navigating to the point itself). */
+function placeAt(lat, lon) {
+  const w = describePoint(lat, lon);
+  const loc = w.dls ? { ...w.dls } : w.nts ? w.nts : { type: 'latlon', lat, lon };
+  const g = locate(loc) || { lat, lon, label: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, exact: true };
+  return { type: 'place', loc, g: { ...g, lat, lon, ring: g.ring }, query: `${lat.toFixed(5)},${lon.toFixed(5)}` };
+}
+/** The drilled-not-completed dot (already on the map) within r metres of a point, if any: [lat, lon]. */
+function nearestNewWell(lat, lon, r) {
+  const k = Math.cos(lat * Math.PI / 180), max = (r / 111320) ** 2;
+  let best = null, bd = max;
+  for (const key of cellsFor(lat - 0.01, lon - 0.01, lat + 0.01, lon + 0.01)) {
+    const rows = poiCells.new.get(key);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const d = (row[0] - lat) ** 2 + ((row[1] - lon) * k) ** 2;
+      if (d < bd) { bd = d; best = [row[0], row[1]]; }
+    }
+  }
+  return best;
+}
+/**
+ * Ask the services of the province(s) the tap is in which wells and facilities are under it (a
+ * thumb's width), then show the nearer: a well pad (with any facility on the same site) or a facility.
+ */
+async function findOilfieldAt(v, lat, lon, zoom, look) {
+  const metresPerPx = 40075016.7 * Math.cos(lat * Math.PI / 180) / 2 ** (zoom + 8);
+  const r = Math.max(15, 16 * metresPerPx);
+  // A tap on a green (drilled, not completed) dot means that pad, even if another well is a little nearer the finger.
+  const green = look.wells && nearestNewWell(lat, lon, r);
+  if (green) [lat, lon] = green;
+  const wq = wellQueries(lat, lon, r), fq = facilityQueries(lat, lon, r);
+  const inside = ([[s, w], [n, e]]) => lat >= s && lat <= n && lon >= w && lon <= e;
+  const ab = inside(AB_BOUNDS) && touchesAB(lat, lon, lat, lon), bc = inside(BC_BOUNDS) && touchesBC(lat, lon, lat, lon);
+  // undefined: not asked; null: asked, no answer
+  const get = (want, url) => (want ? fetch(url, { signal: AbortSignal.timeout(12000) }).then((x) => x.json()).then((j) => (j.error ? null : j)).catch(() => null) : undefined);
+  const answers = await Promise.all([get(look.wells && ab, wq.ab), get(look.wells && bc, wq.bc), get(look.wells && bc, wq.bcLife), get(look.fac && ab, fq.ab), get(look.fac && bc, fq.bc)]);
+  if (state.view !== v) return;   // they've moved on
+  const [abW, bcW, bcLife, abF, bcF] = answers;
+  const pad = nearestPad([...(abW ? parseWells('ab', abW) : []), ...(bcW ? addBcLife(parseWells('bc', bcW), bcLife) : [])], lat, lon);
+  const facs = nearestFacilities([...(abF ? parseFacilities('ab', abF) : []), ...(bcF ? parseFacilities('bc', bcF) : [])], lat, lon);
+  v.wellLookup = null;
+  const asked = [abW, bcW, abF, bcF].filter((x) => x !== undefined);
+  if (!pad && !facs.length) {
+    v.wellMiss = asked.length && asked.every((x) => x === null) ? 'The government map services didn’t answer. Try again in a bit.' : '';
+    return render();
+  }
+  // The pad if it's nearer the tap (or a facility sits on the same site, ~130 m: both show), else the facility.
+  const fac = facs[0], sameSite = pad && fac && nearness(fac, pad.lat, pad.lon) < 0.0012 ** 2;
+  const showPad = pad && (!fac || sameSite || nearness(pad, lat, lon) <= nearness(fac, lat, lon));
+  const at = showPad ? pad : fac;
+  Object.assign(v, placeAt(at.lat, at.lon), { wellLookup: null, well: showPad ? pad : null, fac: !showPad || sameSite ? facs : null });
+  history.replaceState(history.state, '', `/#q=${encodeURIComponent(v.query)}`);
+  render();
+}
 
 // ================================================================== my location
 let watchId = null, meMarker = null, firstFix = true;
@@ -1371,17 +1830,341 @@ $('#locate').addEventListener('click', () => {
     return go({ type: 'place', loc, g: { ...g, lat: state.me.lat, lon: state.me.lon }, query: `${state.me.lat.toFixed(5)},${state.me.lon.toFixed(5)}` });
   }
   toast('Finding you…');
-  watchId ??= navigator.geolocation.watchPosition((pos) => {
-    const { latitude: lat, longitude: lon, accuracy } = pos.coords;
-    state.me = { lat, lon };
-    meLayer.clearLayers();
-    L.circle([lat, lon], { radius: accuracy, color: '#4aa3ff', weight: 1, fillOpacity: 0.1, interactive: false }).addTo(meLayer);
-    meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1, interactive: false }).addTo(meLayer);
-    $('#locate').classList.add('active');
-    if (firstFix) { firstFix = false; flyTo(state.me, 11); }
-    if (state.view.type === 'list' || state.view.type === 'sites') render();
-  }, (err) => { toast(err.code === 1 ? 'Location permission denied' : 'Could not get location'); }, { enableHighAccuracy: true, maximumAge: 15000 });
+  startWatch();
 });
+function startWatch() {
+  if (!navigator.geolocation) return false;
+  watchId ??= navigator.geolocation.watchPosition(gotFix, (err) => {
+    const msg = err.code === 1 ? 'Location permission denied' : 'Could not get location';
+    if (state.view.type === 'drive') { drive.err = err.code === 1 ? 'Location is off for GoToRig. Allow it in your browser’s site settings to use this view.' : 'Can’t get your location right now.'; driveReadout(); } else toast(msg);
+    if (err.code === 1) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  }, { enableHighAccuracy: true, maximumAge: 5000 });
+  return true;
+}
+function gotFix(pos) {
+  const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+  state.me = { lat, lon };
+  state.meFix = { lat, lon, accuracy, t: pos.timestamp || Date.now() };
+  drive.err = '';
+  onFixForCheckin(state.meFix);
+  if (drive.rec && addFix(drive.rec, state.meFix) === 'added') {
+    drive.live?.setLatLngs(drive.rec.segs.filter((x) => x.length));
+    if (drive.rec.n >= 20000) toast('This recording is full (about 200 km). Stop and save it.', 5000);
+  }
+  if (state.view.type === 'drive') addFix(drive.odo, state.meFix, { keep: false });
+  if (drive.rec || state.view.type === 'drive') keepRecording();
+  meLayer.clearLayers();
+  L.circle([lat, lon], { radius: accuracy, color: '#4aa3ff', weight: 1, fillOpacity: 0.1, interactive: false }).addTo(meLayer);
+  meMarker = L.circleMarker([lat, lon], { radius: 7, color: '#fff', weight: 2.5, fillColor: '#4aa3ff', fillOpacity: 1, interactive: false }).addTo(meLayer);
+  $('#locate').classList.add('active');
+  if (state.view.type === 'drive') {
+    firstFix = false;
+    if (state.view.follow) followMe(!state.view.followed);
+    state.view.followed = true;
+    driveReadout();
+  } else if (firstFix) { firstFix = false; flyTo(state.me, 11); }
+  if (state.view.type === 'list' || state.view.type === 'sites') render();
+}
+
+// ================================================================== the small card under the search bar
+// Used to ask one quick thing ("Is this an active site?", "Where are we starting from?"). Never
+// blocks the map; × closes it.
+const ask = $('#ask');
+function showAsk(html, onClose = null) {
+  ask.innerHTML = `<button class="ask-x" data-ask-close aria-label="Close">×</button>${html}`;
+  ask.hidden = false;
+  ask.onclose = onClose;
+  ask.querySelector('[data-ask-close]').addEventListener('click', () => hideAsk(true));
+}
+function hideAsk(closed = false) {
+  const cb = ask.onclose;
+  ask.hidden = true; ask.innerHTML = ''; ask.onclose = null;
+  if (closed) cb?.();
+}
+const placeLabel = (lat, lon) => { const w = describePoint(lat, lon); return w.dls ? formatDLS(w.dls) : w.nts ? formatNTS(w.nts) : ''; };
+
+// ================================================================== site check-ins
+// With location on, stopped for 2 minutes on or near a likely site (a rig on the list, a saved
+// site, a well drilled but not completed): "Is this an active site?" with one-tap answers, then
+// an optional note. Rules in checkin.js; the server keeps the answers (server/checkins.mjs).
+const CHECK_COLOR = { drilling: '#ff7a1a', completion: '#4aa3ff', unknown: '#9aa3b2' };
+const checkLayer = L.layerGroup().addTo(map);
+const ASKED_KEY = 'gotorig-asked-v1', PHONE_KEY = 'gotorig-phone-v1';
+const checkin = { rest: null, open: null, shownAt: 0 };
+state.checkins = [];
+function phoneId() {
+  let id = localStorage.getItem(PHONE_KEY);
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(id || '')) {
+    const b = crypto.getRandomValues(new Uint8Array(18));
+    id = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    localStorage.setItem(PHONE_KEY, id);
+  }
+  return id;
+}
+async function loadCheckins() {
+  if (!state.server) return;
+  try {
+    const r = await fetch('api/checkins');
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!Array.isArray(j.sites)) return;
+    state.checkins = j.sites;
+    drawCheckins(); fillCheckinSlots();
+  } catch { /* offline: keep what we had */ }
+}
+// A ring around the spot: orange drilling, blue completion, grey unknown; dashed while it waits
+// for 3 phones; faded grey when nobody confirmed it in 10 days.
+function drawCheckins() {
+  checkLayer.clearLayers();
+  if (map.getZoom() < 8) return;
+  const b = map.getBounds().pad(0.2);
+  for (const c of state.checkins) {
+    if (!b.contains([c.lat, c.lon])) continue;
+    const grey = c.state === 'unsure' || c.state === 'old', col = grey ? '#7d8696' : CHECK_COLOR[c.status] || '#9aa3b2';
+    L.circleMarker([c.lat, c.lon], { renderer: poiRenderer, radius: 17, color: col, weight: 3, opacity: grey ? 0.6 : 1,
+      dashArray: c.state === 'potential' ? '5 4' : null, fillColor: col, fillOpacity: c.state === 'confirmed' ? 0.3 : 0.1 })
+      .on('click', (e) => { L.DomEvent.stop(e); go(placeAt(c.lat, c.lon)); })
+      .addTo(checkLayer);
+  }
+}
+map.on('moveend', drawCheckins);
+function checkinNear(p, reach) {
+  let best = null, bd = Math.min(reach, 1500);
+  for (const c of state.checkins) { const m = metresApart(p, c); if (m <= bd) { bd = m; best = c; } }
+  return best;
+}
+/** The check-in block of a rig, site or place view (filled in again when check-ins load). */
+const checkSlot = (p, reach, o = {}) => `<div class="checkin-slot" data-ck-lat="${p.lat}" data-ck-lon="${p.lon}" data-ck-reach="${reach}"
+  data-ck-rig="${esc(o.rigId || '')}" data-ck-label="${esc(o.label || '')}" data-ck-what="${esc(o.what || '')}">${checkinInfo({ lat: p.lat, lon: p.lon }, reach)}</div>`;
+function fillCheckinSlots() {
+  panel().querySelectorAll('.checkin-slot').forEach((el) => { el.innerHTML = checkinInfo({ lat: +el.dataset.ckLat, lon: +el.dataset.ckLon }, +el.dataset.ckReach); });
+}
+function checkinInfo(p, reach) {
+  const c = checkinNear(p, reach);
+  const here = state.server && state.me && metresApart(state.me, p) <= Math.max(reach, 600);
+  const btn = here ? '<button class="btn small" data-ck-ask>Are you here? Say what’s going on</button>' : '';
+  if (!c) return btn ? `<div class="checkin none">${btn}</div>` : '';
+  const name = STATUSES[c.status] || 'Unknown';
+  const head = c.state === 'confirmed' ? `<b>${name}</b> · confirmed by ${CONFIRM} phones · ${ago(c.at)}`
+    : c.state === 'potential' ? `<b>${name}?</b> · ${c.phones} of ${CONFIRM} phones so far · ${ago(c.at)}`
+      : c.state === 'old' ? `<b>${name}</b> · confirmed, but ${ago(c.at)}`
+        : `<b>Unsure</b> · “${name}” reported ${ago(c.at)}, nobody confirmed it`;
+  const last = c.last ? `<div class="sub">Last confirmed: ${STATUSES[c.last.status] || c.last.status}, ${ago(c.last.at)}</div>` : '';
+  const notes = c.notes?.length ? `<ul class="cknotes">${c.notes.map((n) => `<li>“${esc(n.text)}” <span>${ago(n.at)}</span></li>`).join('')}</ul>` : '';
+  return `<div class="checkin ${esc(c.state)}" style="--ck:${c.state === 'unsure' || c.state === 'old' ? '#7d8696' : CHECK_COLOR[c.status] || '#9aa3b2'}">
+    <div class="ckhead">Site check-in: ${head}</div>${last}${notes}${btn}</div>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('[data-ck-ask]');
+  if (!b) return;
+  const d = b.closest('.checkin-slot').dataset, p = { lat: +d.ckLat, lon: +d.ckLon };
+  openCheckin({ ...p, rigId: d.ckRig || null, label: d.ckLabel, what: d.ckWhat, m: state.me ? Math.round(metresApart(state.me, p)) : null });
+});
+
+// "Already asked here": closed = not again for a day; answered = not for 3 days.
+const loadAsked = () => { try { return JSON.parse(localStorage.getItem(ASKED_KEY) || '{}') || {}; } catch { return {}; } };
+function snooze(c, ms) {
+  const m = loadAsked(), now = Date.now();
+  for (const k of Object.keys(m)) if (!(m[k] > now)) delete m[k];
+  m[askKey(c)] = now + ms;
+  localStorage.setItem(ASKED_KEY, JSON.stringify(m));
+}
+const snoozed = (c) => (loadAsked()[askKey(c)] || 0) > Date.now();
+
+function siteCandidates(me) {
+  const out = [], near = (p, km) => Math.abs(p.lat - me.lat) < km / 111 && Math.abs(p.lon - me.lon) < km / 55;
+  for (const r of state.rigs) if (near(r, 3)) out.push({ lat: r.lat, lon: r.lon, reach: rigReach(r.acc), rigId: r.id, label: `${r.name} · ${r.loc || ''}`.slice(0, 80), what: r.name });
+  for (const s of state.sites) if (near(s, 1)) out.push({ lat: s.lat, lon: s.lon, reach: 400, rigId: s.rigId, label: placeLabel(s.lat, s.lon), what: s.name });
+  for (const k of cellsFor(me.lat - 0.01, me.lon - 0.02, me.lat + 0.01, me.lon + 0.02)) {
+    const rows = poiCells.new.get(k);
+    if (rows === undefined && navigator.onLine) fetchCell('new', k);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (near({ lat: row[0], lon: row[1] }, 1)) out.push({ lat: row[0], lon: row[1], reach: 300, label: placeLabel(row[0], row[1]), what: 'Well drilled, not completed yet' });
+    }
+  }
+  return out;
+}
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenAt = Date.now(); });
+function onFixForCheckin(fix) {
+  checkin.rest = restAt(checkin.rest, fix);
+  // Drove off without answering: put the question away.
+  if (checkin.open?.auto && !ask.hidden && metresApart(fix, checkin.open) > 1500) hideAsk();
+  checkStopped();
+}
+function checkStopped() {
+  const f = state.meFix, now = Date.now();
+  if (watchId == null || !f || !state.server || !navigator.onLine || !ask.hidden || document.hidden || now - hiddenAt < 20e3) return;
+  if (f.accuracy > 150 || stoppedFor(checkin.rest, now) < STOP_MS || now - checkin.shownAt < 10 * 60e3) return;
+  const c = likelySite(f, siteCandidates(f));
+  if (c && !snoozed(c)) openCheckin({ ...c, auto: true });
+}
+setInterval(checkStopped, 30e3);
+
+function openCheckin(c) {
+  checkin.open = c; checkin.shownAt = Date.now();
+  const away = c.m == null ? '' : c.m < 1000 ? ` · ${c.m} m away` : ` · ${fmtKm(c.m / 1000)} away`;
+  showAsk(`<div class="ask-q">Is this an active site?</div>
+    <div class="ask-sub">${esc(c.what || c.label || 'Near you')}${away}</div>
+    <div class="ask-btns">${Object.entries(STATUSES).map(([k, t]) => `<button class="btn" data-ck="${k}">${t}</button>`).join('')}</div>`,
+  () => snooze(c, c.auto ? 864e5 : 3600e3));
+  ask.querySelectorAll('[data-ck]').forEach((b) => b.addEventListener('click', () => sendCheckin(c, b.dataset.ck, b)));
+}
+async function sendCheckin(c, status, btn) {
+  if (!state.me) return toast('Waiting for your location…');
+  ask.querySelectorAll('[data-ck]').forEach((b) => { b.disabled = true; });
+  btn.textContent = 'Sending…';
+  try {
+    const r = await fetch('api/checkins', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      site: { lat: c.lat, lon: c.lon, rigId: c.rigId || null, label: c.label || '' }, me: { lat: state.me.lat, lon: state.me.lon }, status, phone: phoneId() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Couldn’t send it (${r.status}). Try again in a bit.`);
+    snooze(c, 3 * 864e5);
+    const s = j.site;
+    if (s) { state.checkins = state.checkins.filter((x) => x.id !== s.id).concat(s); drawCheckins(); fillCheckinSlots(); }
+    const said = s?.state === 'confirmed' && s.status === status ? `That makes ${CONFIRM} phones: confirmed.`
+      : `Saved as “potential” (${s?.phones || 1} of ${CONFIRM} phones needed to confirm).`;
+    showAsk(`<div class="ask-q">Thanks! ${said}</div>
+      <label class="ask-sub" for="ck-note">Any notes or instructions for the next crew? (optional)</label>
+      <textarea id="ck-note" rows="2" maxlength="300" placeholder="e.g. use the north gate, check in at the shack, soft spot at km 12"></textarea>
+      <div class="ask-btns two"><button class="btn primary" data-ck-note>Add note</button><button class="btn" data-ask-done>Done</button></div>
+      <div class="ask-fine">Anyone who opens this site sees notes. Links, emails and phone numbers are taken out.</div>`);
+    ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
+    ask.querySelector('[data-ck-note]').addEventListener('click', (e) => sendNote(j.id, e.currentTarget));
+  } catch (err) {
+    toast(err.message || 'Couldn’t send it. Check your signal.', 4500);
+    ask.querySelectorAll('[data-ck]').forEach((b) => { b.disabled = false; b.textContent = STATUSES[b.dataset.ck]; });
+  }
+}
+async function sendNote(id, btn) {
+  const t = ask.querySelector('#ck-note'), note = t.value.trim();
+  if (!note) return t.focus();
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const r = await fetch('api/checkins/note', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, phone: phoneId(), note }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Couldn’t save the note (${r.status}).`);
+    hideAsk(); toast('Note added. Thanks!');
+    loadCheckins();
+  } catch (err) { toast(err.message, 4500); btn.disabled = false; btn.textContent = 'Add note'; }
+}
+
+// ================================================================== find a site from pasted directions
+// Directions pasted (or typed) into the search bar: read the steps, ask for what's missing (where
+// they start; how far before a turn when only highway km posts are given), drive them on the
+// road map (follow.js, the same as "Place pins for me") and save the end as a new site.
+let dirBusy = false;
+function askDirections(text, steps, ans, gap) {
+  const it = gap >= 0 ? stepIntent(steps[gap + 1].text) : null;
+  const road = gap >= 0 ? (stepIntent(steps[gap].text).onto || 'that road') : '';
+  const needStart = !ans.start && !ans.startAt;
+  showAsk(`<div class="ask-q">Find the site from these directions</div>
+    <div class="ask-sub">Read ${steps.length} step${steps.length === 1 ? '' : 's'}. ${needStart && gap >= 0 ? 'Two quick questions:' : 'One quick question:'}</div>
+    ${needStart ? `<label class="ask-l" for="dir-start">Where are we starting from?</label>
+      <div class="ask-row"><input id="dir-start" maxlength="120" placeholder="Town, or e.g. Hwy 40 traffic circle" value="${esc(ans.startGuess || '')}">
+      <button class="btn small" data-dir-here>📍 Here</button></div>` : ''}
+    ${gap >= 0 ? `<label class="ask-l" for="dir-km">How far on ${esc(road)} before you turn ${esc(it.side || '')} (step ${gap + 2})?</label>
+      <div class="ask-row"><input id="dir-km" type="number" inputmode="decimal" min="0" step="0.1" placeholder="km"><button class="btn small" data-dir-skip>Not sure</button></div>
+      ${/\bkm\s*#?\s*\d/i.test(steps[gap].text) ? '<div class="ask-fine">Highway km posts aren’t on the map, so the app needs the km from where you start.</div>' : ''}` : ''}
+    <div class="ask-btns one"><button class="btn primary" data-dir-go>Find the site</button></div>`);
+  const go2 = (extra = {}) => {
+    const s = ask.querySelector('#dir-start'), k = ask.querySelector('#dir-km');
+    const next = { ...ans, ...extra, km: { ...ans.km, ...extra.km } };
+    if (s && !next.startAt) next.start = s.value.trim();
+    if (k && gap >= 0 && next.km[gap] == null) { const v = parseFloat(k.value); if (Number.isFinite(v) && v > 0) next.km[gap] = v; }
+    if (s && !next.start && !next.startAt) return s.focus();
+    if (k && gap >= 0 && next.km[gap] == null) return k.focus();
+    findSiteFromDirections(text, next);
+  };
+  ask.querySelector('[data-dir-go]').addEventListener('click', () => go2());
+  ask.querySelectorAll('#dir-start, #dir-km').forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go2(); } }));
+  ask.querySelector('[data-dir-skip]')?.addEventListener('click', () => go2({ km: { [gap]: 'skip' } }));
+  ask.querySelector('[data-dir-here]')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    if (!state.me) {
+      if (!startWatch()) return toast('Location not available');
+      b.textContent = 'Finding you…';
+      for (let i = 0; i < 30 && !state.me; i++) await new Promise((r) => setTimeout(r, 500));
+      if (!state.me) { b.textContent = '📍 Here'; return toast('Couldn’t get your location. Type a town instead.', 4000); }
+    }
+    go2({ startAt: [state.me.lat, state.me.lon], start: '' });
+  });
+}
+async function findSiteFromDirections(text, ans = { km: {} }) {
+  if (dirBusy) return;
+  hideKeyboard();
+  let steps = parseDirections(text);
+  if (!steps.length) return toast('Couldn’t read any steps in that.');
+  steps = readingsToKm(steps);
+  for (const [i, km] of Object.entries(ans.km || {})) if (typeof km === 'number' && steps[i]) steps[i].km = km;
+  const typedStart = stepIntent(steps[0].text).start;
+  if (!ans.start && !ans.startAt && typedStart) ans = { ...ans, start: typedStart };
+  // A step with no distance, then a turn: the first turn that way could be the wrong one.
+  const gap = steps.findIndex((s, i) => i < steps.length - 1 && s.km == null && ans.km?.[i] == null && stepIntent(steps[i + 1].text).side);
+  if ((!ans.start && !ans.startAt) || gap >= 0) return askDirections(text, steps, { ...ans, km: ans.km || {}, startGuess: ans.start || '' }, gap);
+
+  dirBusy = true;
+  const t0 = Date.now();
+  const say = (msg) => showAsk(`<div class="ask-q">Finding the site…</div><div class="ask-sub" data-dir-say>${esc(msg)}</div>`, () => { dirBusy = false; });
+  let tick2 = 0;
+  try {
+    const here = state.me ? [state.me.lat, state.me.lon] : [map.getCenter().lat, map.getCenter().lng];
+    let start = ans.startAt;
+    if (!start) {
+      say(`Finding “${ans.start}”…`);
+      start = await findStart(ans.start, here, parseLandmark(ans.start));
+      if (!start) throw new Error(`Couldn’t find “${ans.start}” on the map. Try the nearest town or a highway junction.`);
+    }
+    const { total } = odometer(steps);
+    const unknown = steps.slice(0, -1).filter((s) => s.km == null).length;
+    const reach = total + unknown * 30 + 3;
+    if (reach > 160) throw new Error('That’s too far to search from one start. Start from the last town or highway turn before the site.');
+    say('Loading roads…');
+    tick2 = setInterval(() => { const el = ask.querySelector('[data-dir-say]'); if (el) el.textContent = `Loading roads… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+    const box = routeBox(start, start, 2 * reach);
+    const ab = inAlberta(...start) ? fetchAbRoadsCached(box).catch(() => null) : Promise.resolve(null);
+    const bc = inBC(...start) ? fetchBcRoadsCached(box).catch(() => null) : Promise.resolve(null);
+    const { osm } = await fetchRoads(start, start, 2 * reach);
+    clearInterval(tick2);
+    if (!dirBusy) return;   // closed while loading
+    say('Following the steps…');
+    await new Promise((r) => setTimeout(r, 30));
+    let r = followDirections(buildGraph(osm), steps, start, null);
+    if (!r.ok) {
+      say('Checking the lease-road maps…');
+      const [abFeats, bcFeats] = await Promise.all([ab, bc]);
+      if (abFeats?.length || bcFeats?.length) {
+        let merged = { osm };
+        if (abFeats?.length) merged = mergeRoads(merged.osm, abToWays(abFeats));
+        if (bcFeats?.length) merged = mergeRoads(merged.osm, bcToWays(bcFeats), { prefix: 'bc' });
+        await new Promise((ok) => setTimeout(ok, 30));
+        r = betterResult(r, followDirections(buildGraph(merged.osm), steps, start, null));
+      }
+    }
+    if (!dirBusy) return;
+    if (!r.end || !r.pins.some(Boolean)) throw new Error(r.notes[0] || 'Couldn’t follow these steps on the road map.');
+    const [lat, lon] = r.end;
+    const s = addSite({ name: 'Site from directions', lat, lon, loc: placeLabel(lat, lon), notes: text.slice(0, 5000),
+      route: { start: ans.startAt ? '' : ans.start, steps: steps.map(({ text: t, km }) => ({ text: t, km, lat: null, lon: null })) } });
+    applyPins(s, r);
+    if (ans.startAt && s.route.steps[0] && s.route.steps[0].lat == null) { s.route.steps[0].lat = ans.startAt[0]; s.route.steps[0].lon = ans.startAt[1]; }
+    touch(s);
+    dirBusy = false; hideAsk();
+    q.value = ''; $('#clear').hidden = true; state.pasted = null;
+    const notes = [`The ★ is where the directions end${r.ok ? '' : ', as far as the road map goes'}. Check it on satellite before anyone drives it, and move it if it’s off. You can rename the site above.`,
+      ...r.notes.filter((n) => !/site pin covers it|from the site/.test(n))];
+    if (r.alternatives) notes.push('Another reading of these steps ends somewhere else. Adding the missing distances makes it certain.');
+    go({ type: 'site', id: s.id, auto: { ok: true, found: true, notes, line: r.line, alternatives: 0, placed: r.pins.filter(Boolean).length, pending: null } });
+  } catch (err) {
+    showAsk(`<div class="ask-q">Couldn’t find the site</div><div class="ask-sub">${esc(err.message || 'Check your signal and try again.')}</div>
+      <div class="ask-btns two"><button class="btn" data-dir-again>Change the start</button><button class="btn" data-ask-done>Close</button></div>`);
+    ask.querySelector('[data-ask-done]').addEventListener('click', () => hideAsk());
+    ask.querySelector('[data-dir-again]').addEventListener('click', () => askDirections(text, steps, { km: ans.km || {}, startGuess: ans.start || '' }, -1));
+  } finally {
+    clearInterval(tick2);
+    dirBusy = false;
+  }
+}
 
 // ================================================================== boot
 drawSites();

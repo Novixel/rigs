@@ -4,6 +4,8 @@
 // apps). Data never leaves the phone unless the user shares a link or backs up to a file.
 // Everything read from storage, a backup file or a share link goes through cleanSite().
 
+import { cleanTrack } from './drive.js';
+
 export const STORE_KEY = 'rigs-sites-v1';
 const LIMITS = { name: 120, loc: 120, notes: 5000, start: 200, step: 300, steps: 40 };
 export const MAX_WAYPOINTS = 9;   // Google Maps URL limit (3 if it opens in a phone browser, not the app)
@@ -13,7 +15,8 @@ export const MAX_WAYPOINTS = 9;   // Google Maps URL limit (3 if it opens in a p
  *   auto: the point was placed by "Place pins for me" (follow.js), not tapped by the user
  *   kmAuto: the distance was measured on the road map, not typed
  * @typedef {{ id: string, name: string, lat: number, lon: number, loc: string, notes: string,
- *   rigId: string|null, route: { start: string, steps: Step[] }, updated: number }} Site
+ *   rigId: string|null, route: { start: string, steps: Step[] }, track: Track|null, updated: number }} Site
+ * @typedef {{ line: string, km: number, at: number }} Track  a drive recorded in the Lease road view (drive.js)
  */
 
 const str = (v, max) => (typeof v === 'string' ? v : '').slice(0, max);
@@ -49,6 +52,7 @@ export function cleanSite(s) {
         };
       }),
     },
+    track: cleanTrack(s.track),
     updated: num(s.updated, 0, 8.64e15) ?? Date.now(),
   };
 }
@@ -84,12 +88,17 @@ export function mergeSites(current, incoming) {
 // The whole site travels inside the link (#share=…), so a crew member can open it and
 // save it without any server or account.
 const b64url = {
-  enc: (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  enc: (s) => {   // in pieces: a long site (notes, 40 steps, a recorded drive) is too many arguments for one call
+    const bytes = new TextEncoder().encode(s);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
   dec: (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))),
 };
 export function encodeShare(site) {
-  const { id, name, lat, lon, loc, notes, rigId, route, updated } = cleanSite(site);
-  return b64url.enc(JSON.stringify({ v: 1, id, name, lat, lon, loc, notes, rigId, route, updated }));
+  const { id, name, lat, lon, loc, notes, rigId, route, track, updated } = cleanSite(site);
+  return b64url.enc(JSON.stringify({ v: 1, id, name, lat, lon, loc, notes, rigId, route, ...(track ? { track } : {}), updated }));
 }
 export function decodeShare(code) {
   try { return cleanSite(JSON.parse(b64url.dec(code))); } catch { return null; }
@@ -219,10 +228,14 @@ function splitDirections(text) {
     const l = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '');           // drop list markers: "1.", "2)", "-"
     const cuts = new Set([0]);
     const turnEnds = [];
-    for (const m of l.matchAll(TURN_AT)) { cuts.add(m.index); turnEnds.push(m.index + m[0].length); }
+    for (const m of l.matchAll(TURN_AT)) {
+      if (/\bon\s+(?:the\s+|your\s+)?$/i.test(l.slice(0, m.index))) continue;   // "lease on the right": where it is, not a turn
+      cuts.add(m.index); turnEnds.push(m.index + m[0].length);
+    }
     for (const m of l.matchAll(STRAIGHT_AT)) cuts.add(m.index);
     // "Left onto Gold rd for 19km" is one step: the "onto" belongs to the turn just before it.
-    for (const m of l.matchAll(TO_ROAD)) if (!turnEnds.some((e) => e <= m.index && !l.slice(e, m.index).trim())) cuts.add(m.index);
+    // So is "left at km 41 onto the B road" (a km marker between the turn and the road).
+    for (const m of l.matchAll(TO_ROAD)) if (!turnEnds.some((e) => e <= m.index && !l.slice(e, m.index).replace(/^\s*at\s+km\s*#?\s*\d+(?:[.,]\d+)?\b/i, '').trim())) cuts.add(m.index);
     const at = [...cuts].sort((a, b) => a - b);
     at.forEach((c, i) => pieces.push({ text: l.slice(c, at[i + 1] ?? l.length).trim(), line: i === 0 }));
   }
@@ -241,7 +254,9 @@ function splitDirections(text) {
       prev.text = `${prev.text} ${p.text}`; prev.bare = false; continue;   // "down that road 5 km" on its own line
     }
     // A bare "to Cabin rd." (no side, no distance, nothing else to do) waits for its "turn right".
-    steps.push({ text: p.text, bare: !!it.onto && !it.side && !it.straight && it.km == null && !/\b(?:go|drive|travel|past|continue|follow)\b/i.test(p.text) });
+    // ("north on Hwy 88 to km 226" is a whole step: it says which way, and how far by the km posts.)
+    steps.push({ text: p.text, bare: !!it.onto && !it.side && !it.straight && it.km == null && !it.heading && !/\bkm\s*#?\s*\d/i.test(p.text)
+      && !/\b(?:go|drive|travel|past|continue|follow)\b/i.test(p.text) });
   }
   return steps;
 }
@@ -267,6 +282,47 @@ export function directionsWarnings(text, room = LIMITS.steps) {
   const long = all.slice(0, room).findIndex((p) => p.text.length > LIMITS.step);
   if (long >= 0) notes.push(`Step ${long + 1} is longer than ${LIMITS.step} characters, so its end was cut. Split it into two steps.`);
   return notes;
+}
+
+// "km 20", "at km 35 bridge": a marker on the road or an odometer reading, not a distance driven.
+const READING = /\bkm\s*#?\s*(\d{1,3}(?:[.,]\d+)?)(?![\d.,]|\s*(?:km|kms|k)\b)/gi;
+const HWY_IN = /\b(?:hwy|highway)\s*#?\s*\d/i;
+
+/**
+ * Directions that count lease-road km markers ("right onto the lease road, km 20, km 35 bridge,
+ * left at km 41") instead of distances: give each step without a distance the km its readings
+ * tell. Readings on a lease road start at 0 where you turn onto it, so a step goes as far as its
+ * last reading, or to the "at km N" where the next turn is. Readings on the first step, when it is
+ * on a highway, are highway km posts (not from the start), so they are left alone.
+ */
+export function readingsToKm(steps) {
+  const out = steps.map((s) => ({ ...s }));
+  const own = out.map(() => []), turnAt = out.map(() => null);
+  out.forEach((s, i) => {
+    for (const m of String(s.text).matchAll(READING)) {
+      const v = parseFloat(m[1].replace(',', '.'));
+      // "right at km 41 ...": where this step's turn is, a reading on the road before it.
+      if (i > 0 && m.index < 24 && /\bat\s*$/i.test(s.text.slice(0, m.index))) turnAt[i] = v;
+      else own[i].push(v);
+    }
+  });
+  out.forEach((s, i) => {
+    if (s.km != null) return;
+    if (i === 0 && HWY_IN.test(s.text)) return;
+    const end = turnAt[i + 1] ?? (own[i].length ? Math.max(...own[i]) : null);
+    if (end != null && end > 0) { s.km = end; s.kmReading = true; }
+  });
+  return out;
+}
+
+/** Does this (typed or pasted into the search bar) read like driving directions? */
+export function looksLikeDirections(text) {
+  const t = String(text || '').trim();
+  if (t.length < 24) return false;
+  const steps = splitDirections(t);
+  const turns = steps.filter((s) => { const it = stepIntent(s.text); return it.side || it.straight || (it.heading && it.onto); }).length;
+  const kms = (t.match(new RegExp(DIST.source, 'gi')) || []).length + (t.match(READING) || []).length;
+  return steps.length >= 2 && turns >= 1 && (kms >= 1 || turns >= 2);
 }
 
 /** Odometer reading at the start of each step, and the total. */
