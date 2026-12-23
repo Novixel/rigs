@@ -14,6 +14,8 @@
 //   POST /api/suggestions   a crew correction (pending until reviewed with server/review.mjs)
 //   GET  /api/checkins      site check-ins: sites crews have reported on in the last 60 days (server/checkins.mjs)
 //   POST /api/checkins      "Is this an active site?" answered on site; POST /api/checkins/note adds a note to it
+//   POST /api/restore/start   back up with email: sends a code and link (server/restore.mjs)
+//   POST /api/restore/verify  a code or link → links this phone; POST /api/restore/{pull,push,delete} for a linked phone
 //   GET /r/<rig id>    a page with link-preview tags that opens the rig in the app
 //   GET /s/?t=&l=      the same for a shared site (its data stays in the #share= part, never sent here)
 // No accounts, no tracking: saved sites and routes stay on the phone; no IPs are stored.
@@ -29,6 +31,8 @@ import { SECURITY_HEADERS, clientIp, ROBOTS, sitemapXml, seoHead, rigSeo, appPag
 import { supporterConfig, cleanEmail } from './supporter.mjs';
 import { db, migrate, currentRigs, activeAliases, lastRuns, closeDb, addSuggestion, addSignup, addIdea, kvStore } from './db.mjs';
 import { splitByCell, cellInRange } from './places.mjs';
+import { restoreReady, startRestore, verifyRestore, pullBackup, pushBackup, deleteBackup } from './restore.mjs';
+import { MAX_BYTES as BACKUP_MAX } from '../public/restore.js';
 import { cleanCheckin, addCheckin, addNote, cleanNote, phoneOk, phoneHash, checkinSites } from './checkins.mjs';
 import { proConfig, checkKey, currentDeals, tipConfig, ideaRefOk } from './money.mjs';
 import { cleanNote as cleanIdea } from '../public/checkin.js';
@@ -151,7 +155,7 @@ async function api(req, res, path) {
     const healthy = !dbReady || (!failing && !stale);
     return json(req, res, healthy ? 200 : 503, { ok: healthy, failing: !!failing, stale: !!stale, db: dbReady, lastRun: last ? { at: last.finished_at, rigs: last.rig_count } : null, recentRuns: runs.map((r) => ({ id: r.id, at: r.started_at, ok: r.ok, rigs: r.rig_count })) });   // error details stay in the ingest logs
   }
-  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals(), tip: tipConfig(process.env, dbReady) });
+  if (path === '/api/config') return json(req, res, 200, { turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null, corrections: dbReady, restore: dbReady && restoreReady(), ad: currentAd(), supporter: supporterConfig(process.env, dbReady), pro: proConfig(), deals: currentDeals(), tip: tipConfig(process.env, dbReady) });
   return json(req, res, 404, { error: 'not found' });
 }
 
@@ -226,6 +230,32 @@ async function checkin(req, res, path) {
   checkinCache.at = 0;
   const site = (await checkinSites()).find((s) => s.id === siteId) || null;
   return json(req, res, 201, { ok: true, id, site });
+}
+
+// ------------------------------------------------------------------ back up with email (server/restore.mjs)
+// The link in the email always points at the real site (never the request's Host, which a sender can set).
+const RESTORE_ORIGIN = /^https?:\/\/[a-z0-9.:-]+$/i.test(process.env.RESTORE_ORIGIN || '') ? process.env.RESTORE_ORIGIN : SITE;
+const RESTORE_LIMITS = { start: 10, verify: 30, pull: 200, push: 600, delete: 10 };
+async function restore(req, res, step) {
+  if (!dbReady || !restoreReady()) return json(req, res, 503, { error: 'Email backup isn’t available right now.' });
+  if (!/application\/json/.test(req.headers['content-type'] || '')) return json(req, res, 415, { error: 'JSON only' });
+  let b;
+  try { b = await readJson(req, step === 'push' ? BACKUP_MAX + 4096 : 2048); } catch (e) { return json(req, res, e.status || 400, { error: e.status === 413 ? 'That’s too much to back up.' : e.message }); }
+  if (b.website) return json(req, res, 200, { ok: true });   // honeypot
+  if (limited(req, 'restore-' + step, RESTORE_LIMITS[step])) return json(req, res, 429, { error: 'That’s plenty for today. Try again tomorrow.' });
+  let r;
+  try {
+    if (step === 'start') r = await startRestore(b.email, RESTORE_ORIGIN);
+    else if (step === 'verify') r = await verifyRestore(b.link != null ? { link: b.link } : { email: b.email, code: b.code });
+    else if (step === 'pull') r = await pullBackup(b.token);
+    else if (step === 'push') r = await pushBackup(b.token, b.base, b.data);
+    else r = await deleteBackup(b.token);
+  } catch (e) {
+    console.error(`restore ${step}:`, e.message);
+    return json(req, res, 502, { error: step === 'start' ? 'The email couldn’t be sent. Try again in a minute.' : 'Something went wrong. Try again in a minute.' });
+  }
+  const { status = 200, ...body } = r;
+  return json(req, res, status, body);
 }
 
 // ------------------------------------------------------------------ launch news sign-ups (supporter bar)
@@ -323,6 +353,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/signup') return await signup(req, res);
     if (req.method === 'POST' && path === '/api/pro/check') return await proCheck(req, res);
     if (req.method === 'POST' && path === '/api/ideas') return await idea(req, res);
+    if (req.method === 'POST' && /^\/api\/restore\/(start|verify|pull|push|delete)$/.test(path)) return await restore(req, res, path.slice(13));
     if (req.method === 'POST' && (path === '/api/checkins' || path === '/api/checkins/note')) return await checkin(req, res, path);
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(req, res, 405, { error: 'method not allowed' }, { Allow: 'GET, HEAD' });
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).

@@ -124,6 +124,7 @@ try {
   check('server: deploy check /api/ready answers', (await fetch(`${base}/api/ready`)).status === 200);
   check('server: supporter bar on by default, no donate link, no sign-up without a database', cfg.supporter?.on === true && cfg.supporter.donateUrl === null && cfg.supporter.signup === false, JSON.stringify(cfg.supporter));
   const su = (body) => fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  check('server: email backup off without a database or Resend key', cfg.restore === false && (await fetch(`${base}/api/restore/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"email":"a@b.ca"}' })).status === 503);
   check('server: sign-up needs the database', (await su(JSON.stringify({ email: 'a@b.ca' }))).status === 503);
   check('server: Pro and deals are off by default', cfg.pro === null && cfg.deals === null, JSON.stringify({ pro: cfg.pro, deals: cfg.deals }));
   check('server: no tip link by default, and no ideas taken', cfg.tip === null && (await fetch(`${base}/api/ideas`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"ref":"idea-abcdef","idea":"x"}' })).status === 404);
