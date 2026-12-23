@@ -1367,7 +1367,7 @@ async function autoPins(s, v, btn) {
     else if (startText) {
       say('Finding the start…');
       // "hwy 40 traffic circle", "Hwy 97 & Hwy 2": found on the road map near the site; a town: the place search.
-      try { start = await findStart(startText, [s.lat, s.lon], parseLandmark(startText)); } catch (err) { why = err.message; }
+      try { start = typedPoint(startText) || await findStart(startText, [s.lat, s.lon], parseLandmark(startText)); } catch (err) { why = err.message; }
     }
     if (!start && steps[0].lat != null) start = [steps[0].lat, steps[0].lon];
     if (!start) {
@@ -2163,6 +2163,13 @@ function askDirections(text, steps, ans, gap) {
     go2({ startAt: [state.me.lat, state.me.lon], start: '' });
   });
 }
+/** A start typed as coordinates, an LSD or an NTS location: read here, no place search needed. */
+function typedPoint(text) {
+  const loc = parseLocation(text);
+  if (!loc || (loc.type === 'dls' && !state.gridReady)) return null;
+  const g = locate(loc);
+  return g ? [g.lat, g.lon] : null;
+}
 async function findSiteFromDirections(text, ans = { km: {} }) {
   if (dirBusy) return;
   hideKeyboard();
@@ -2189,7 +2196,7 @@ async function findSiteFromDirections(text, ans = { km: {} }) {
     let start = ans.startAt;
     if (!start) {
       say(`Finding “${ans.start}”…`);
-      start = await findStart(ans.start, here, parseLandmark(ans.start));
+      start = typedPoint(ans.start) || await findStart(ans.start, here, parseLandmark(ans.start));
       if (!start) throw new Error(`Couldn’t find “${ans.start}” on the map. Try the nearest town or a highway junction.`);
     }
     const reach = searchReach(steps);

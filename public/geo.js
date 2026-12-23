@@ -25,7 +25,8 @@ const snakeIndex = (row, colFromEast, perRow) =>
 
 // ---------------------------------------------------------------- parsing
 const RE_DLS = /^(?:([0-9A-Z]{2,3})\s*\/\s*)?(?:(\d{1,2}|[NS][EW])\s*[-\s]\s*)?(\d{1,2})\s*[-\s]\s*(\d{1,3})\s*[-\s]\s*(\d{1,2})\s*(?:[-\s]\s*)?(?:W\s*(\d)\s*M?)?(?:\s*\/\s*\d{1,2})?$/i;
-const RE_NTS = /^(?:\d{3}\s*\/\s*)?([A-D])\s*-\s*[A-Z]?\s*(\d{1,3})\s*-\s*([A-L])\s*\/\s*(\d{2,3})\s*-\s*([A-P])\s*-\s*(\d{1,2})(?:\s*\/\s*\d{2})?$/i;
+// "a-12-B/94-A-16", and as people type it: "A 12-B 94-A-16", "a 12 b 94 a 16" (spaces for the dashes and slash).
+const RE_NTS = /^(?:\d{3}\s*\/\s*)?([A-D])\s*-?\s*(?:[A-Z]\s*-?\s*)?(\d{1,3})\s*-?\s*([A-L])\s*\/?\s*(\d{2,3})\s*-?\s*([A-P])\s*-?\s*(\d{1,2})(?:\s*\/\s*\d{2})?$/i;
 const RE_LATLON = /^(-?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/;
 
 /** Parse free text into a location descriptor, or null. */

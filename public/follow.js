@@ -266,7 +266,10 @@ function nameCost1(onto, w) {
     return nums.size ? 1 : 0;
   }
   if (!want.words.length || !names.length) return 0;
-  return names.some((nm) => want.words.every((x) => roadKey(nm).words.includes(x))) ? -1.5 : 0.3;   // nicknames are common: small penalty
+  // "Jack Fish Lake Road" is the map's "Jackfish Lake Road": the same letters, spaced differently.
+  const joined = want.words.join('');
+  return names.some((nm) => { const k = roadKey(nm).words; return want.words.every((x) => k.includes(x)) || k.join('') === joined; })
+    ? -1.5 : 0.3;   // nicknames are common: small penalty
 }
 
 // ------------------------------------------------------------------ the search
@@ -364,7 +367,8 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
     // "Right on RR 92": range roads, township roads and highways are signed. Turn at the road with
     // that number wherever it is; the km only choose between roads that have it. Look further
     // than the km say, so an odometer (or a count from town) that is well off still finds it.
-    const signed = !!(want.onto && roadKey(want.onto).num);
+    // A road named by its name ("Jackfish Lake Road") counts the same, when the map has a road called that.
+    const signed = !!(want.onto && (roadKey(want.onto).num || g.ways.some((w) => nameCost(want.onto, w) < 0)));
     // Km count along the road this step is on, from its turn: a numbered road the last step named.
     const prevOnto = s === 1 ? first.onto : intents[s - 1].onto;
     const stayOn = prevOnto && roadKey(prevOnto).num && !intents[s - 1].straight ? prevOnto : null;
@@ -788,8 +792,53 @@ export async function findStart(text, near, lm, { signal } = {}) {
   return geocode(text, near, { signal });
 }
 
+// Oilpatch towns in Alberta and northeast BC, centres from OpenStreetMap (ODbL): the common starts
+// need no place search at all, so they work with a weak signal or when the place search is down.
+const TOWN_LIST =
+  'Grande Prairie|55.1711|-118.795;Dawson Creek|55.7605|-120.2364;Fort St. John|56.2528|-120.8472;' +
+  'Chetwynd|55.6957|-121.6394;Hudson\'s Hope|56.026|-121.914;Tumbler Ridge|55.1262|-120.9981;' +
+  'Fort Nelson|58.8048|-122.7015;Taylor|56.1591|-120.6876;Pouce Coupe|55.7147|-120.1322;' +
+  'Pink Mountain|57.041|-122.5094;Wonowon|56.7294|-121.8122;Mackenzie|55.3244|-123.0926;' +
+  'Prince George|53.9129|-122.7454;Moberly Lake|55.8348|-121.7309;Farmington|55.9042|-120.5027;' +
+  'Rolla|55.8982|-120.1409;Charlie Lake|56.2762|-120.9574;Beaverlodge|55.2106|-119.4287;Hythe|55.3302|-119.5577;' +
+  'Sexsmith|55.3497|-118.7839;Wembley|55.1531|-119.143;Spirit River|55.7811|-118.8384;Rycroft|55.7554|-118.701;' +
+  'Fairview|49.6956|-112.7758;Hines Creek|56.2479|-118.5985;Worsley|56.5077|-119.1331;Grimshaw|56.1879|-117.6083;' +
+  'Peace River|56.2337|-117.2911;Manning|56.9235|-117.6273;High Level|58.5115|-117.1439;' +
+  'Rainbow Lake|58.5025|-119.4003;Zama City|59.1549|-118.6886;Valleyview|55.0667|-117.2833;' +
+  'Fox Creek|54.4062|-116.8005;Whitecourt|54.1425|-115.6847;Swan Hills|54.7181|-115.4008;' +
+  'Slave Lake|55.2811|-114.7718;High Prairie|55.4325|-116.4836;McLennan|55.7108|-116.9011;' +
+  'Falher|55.7347|-117.2013;Grande Cache|53.8888|-119.1186;Hinton|53.3991|-117.5887;Edson|53.5859|-116.4428;' +
+  'Drayton Valley|53.2206|-114.9832;Rocky Mountain House|52.3769|-114.9184;Sundre|51.7943|-114.6539;' +
+  'Olds|51.7924|-114.113;Red Deer|52.2691|-113.8141;Lloydminster|53.28|-110.0088;Bonnyville|54.2679|-110.7415;' +
+  'Cold Lake|54.4605|-110.1929;Fort McMurray|56.7292|-111.3885;Athabasca|54.7215|-113.2858;' +
+  'Barrhead|54.1262|-114.4044;Mayerthorpe|53.9524|-115.1384;Stony Plain|53.529|-114.0049;Leduc|53.2608|-113.5512;' +
+  'Nisku|53.3333|-113.5333;Edmonton|53.5462|-113.4912;Calgary|51.0456|-114.0575;Brooks|50.571|-111.893;' +
+  'Medicine Hat|50.043|-110.679;Three Hills|51.7024|-113.2685;Lacombe|52.4728|-113.7332;' +
+  'Wetaskiwin|52.9685|-113.3679;Camrose|53.0131|-112.8406;Consort|52.0094|-110.7753;Hanna|51.6446|-111.9275;' +
+  'Oyen|51.3489|-110.4872;Vermilion|53.3527|-110.8542;Wainwright|52.8403|-110.8514;Elk Point|53.8999|-110.9;' +
+  'St. Paul|53.9876|-111.2911;Westlock|54.1525|-113.852;Wandering River|55.1956|-112.4747;' +
+  'Conklin|55.6325|-111.0828;Redwater|53.9528|-113.1125;Fort Saskatchewan|53.7129|-113.2149;' +
+  'Evansburg|53.6022|-115.0139;Grovedale|55.0259|-118.8637;DeBolt|55.2177|-118.0199;Clairmont|55.2623|-118.7907;' +
+  'La Glace|55.403|-119.1544;Woking|55.5924|-118.771;Eaglesham|55.7823|-117.8823;Nampa|56.0389|-117.1339;' +
+  'Red Earth Creek|56.547|-115.2566;Wabasca|55.9687|-113.8356;Kinuso|55.329|-115.4314;Caroline|52.0943|-114.7392;' +
+  'Innisfail|52.0275|-113.9502;Didsbury|51.6568|-114.1376;Strathmore|51.0442|-113.3926;' +
+  'Lethbridge|49.6946|-112.8331;Pincher Creek|49.4857|-113.9503;Coaldale|49.7257|-112.6167;' +
+  'Bow Island|49.8697|-111.3794;Fort Vermilion|58.3894|-116.0137;La Crete|58.1872|-116.4045;' +
+  'Paddle Prairie|57.9491|-117.4696;Cadotte Lake|56.4672|-116.3742;Hardisty|52.6696|-111.3094;' +
+  'Killam|52.7877|-111.8569;Stettler|52.3229|-112.713;Castor|52.2167|-111.9;Coronation|52.093|-111.449';
+const townKey = (t) => String(t || '').toLowerCase().replace(/[’']/g, '').replace(/\bsaint\b/g, 'st').replace(/[.]/g, '')
+  .replace(/,?\s*(?:ab|alta|alberta|bc|british columbia)$/, '').replace(/\s+/g, ' ').trim();
+const TOWNS = new Map(TOWN_LIST.split(';').map((r) => { const [n, a, b] = r.split('|'); return [townKey(n), [+a, +b]]; }));
+/** A town in the built-in list -> [lat, lon], or null. "Fort St John", "fort st. john", "FSJ" all work. */
+export function knownTown(text) {
+  const k = townKey(PLACE_ALIASES[townKey(text)] || text);
+  return TOWNS.get(k) || null;
+}
+
 /** Town or place name -> [lat, lon], picking the match closest to the site. */
 export async function geocode(text, near, { signal } = {}) {
+  const town = knownTown(text);
+  if (town) return town;
   const q = PLACE_ALIASES[String(text).trim().toLowerCase().replace(/\.$/, '')] || text;
   const u = new URL('https://nominatim.openstreetmap.org/search');
   u.search = new URLSearchParams({ q, format: 'jsonv2', limit: '8', countrycodes: 'ca',

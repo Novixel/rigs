@@ -44,6 +44,11 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
     "Hwy 43 turns into Hwy 2" is a new name, not a turn.
   - Starts can be highway landmarks: "From the hwy 40 traffic circle" or "From Hwy 97 & Hwy 2" are found on the road map
     (the roundabout or junction nearest the site), with the place search as a fallback. "GP", "DC" and "FSJ" are towns.
+  - "From", "out of", "outta", "leaving" all name the start. About 100 oilpatch towns in Alberta and northeast BC are built
+    in (`TOWN_LIST` in `follow.js`, centres from OpenStreetMap), and a start typed as coordinates, an LSD or an NTS location
+    is read on the phone, so the common starts need no place search (Nominatim, which refuses some networks).
+  - A road named by its name ("Jack Fish Lake Road", the map's "Jackfish Lake Road") counts as signed, like a numbered
+    one, when the map has a road called that.
   - "Continue straight on X for N km" is its own step and pin. Roundabouts count as one junction you drive straight through.
   - Local road names are matched to the map in `ROAD_ALIASES` (`public/follow.js`): Paul's Cut Across = Two Lakes Cut Across,
     the Pincher = Penny Pincher, Canfor = Canfor 2000 Rd, Gold Road = Gold Ck Rd.

@@ -3,7 +3,7 @@
 // sheet is found by walking the named road itself (walk() below), not by the route follower.
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { buildGraph, followDirections, haversine, overpass, ROADS_BUSY, roadAsk } from '../public/follow.js';
+import { buildGraph, followDirections, haversine, overpass, ROADS_BUSY, roadAsk, knownTown, geocode } from '../public/follow.js';
 import { parseDirections, stepIntent, normalizeDirections, sheetSaysMiles, reversedSheet, flipDirections, readingsToKm } from '../public/sites.js';
 import { searchReach, followOnRoads, boxAround } from '../public/dirsearch.js';
 import { cleanRoadAsk, roadsFor, unzipRoads } from '../server/roads.mjs';
@@ -100,6 +100,30 @@ const find = (g, text, start) => followDirections(g, readingsToKm(parseDirection
 {
   const r = find(gp, 'From GP take Hwy 43 west 22 km, right on RR 92 north 3 km, left onto the lease road for 40 km', GP);
   check('a step that runs off the map: not ok (no star)', !r.ok && r.failedStep != null && r.notes.length > 0, JSON.stringify({ ok: r.ok, f: r.failedStep, n: r.notes }));
+}
+{
+  // Tristan's own sheet (Dec 23, live site put it north of Dawson Creek). On every map we load, Jackfish
+  // Lake Road stops 21 km in, ~23 km short of Del Rio Road: the right answer is the partial route, no star.
+  const text = "Out of Chetwynd travel towards Hudson's Hope on Hwy 29 (Don Phillips way. When you get to the Jack Fish Lake Road go for approx. 47 kms and turn right onto the Del Rio go 1.5 km turn into";
+  const st = parseDirections(text);
+  check('"Out of Chetwynd": the start is Chetwynd', stepIntent(st[0].text).start === 'Chetwynd' && st.length === 3, JSON.stringify(st.map((s) => [s.text, s.km])));
+  check('"outta" and "head out of" too', stepIntent(parseDirections('outta DC take hwy 49 east 20 km')[0].text).start === 'DC'
+    && stepIntent(parseDirections('Head out of Fort St John on the Alaska Hwy')[0].text).start === 'Fort St John');
+  const chet = buildGraph(gz('roads-chetwynd-jackfish'));
+  const r = followDirections(chet, readingsToKm(st), [55.6957, -121.6394], null);
+  const jl = r.pins[1];
+  check('"Jack Fish Lake Road" is the map\'s "Jackfish Lake Road", taken at Hwy 29', jl && jl.road === 'Jackfish Lake Road' && near(at(jl), [55.7188, -121.5888], 0.3), JSON.stringify(r.pins));
+  check('oilpatch towns need no place search', near(knownTown('Chetwynd'), [55.6957, -121.6394], 0.5) && near(knownTown('fort st. john'), knownTown('FSJ'), 0.01)
+    && near(knownTown("Hudsons Hope, BC"), [56.026, -121.914], 0.5) && knownTown('Nowhere') === null);
+  {
+    const real = globalThis.fetch; let asked = 0;
+    globalThis.fetch = async () => { asked++; throw new TypeError('Failed to fetch'); };
+    const got = await geocode('Chetwynd', [55.9, -121.4]);
+    let err = null; try { await geocode('Somewhere Unlisted', [55.9, -121.4]); } catch (e) { err = e; }
+    globalThis.fetch = real;
+    check('place search down: Chetwynd still found, others say so plainly', near(got, [55.6957, -121.6394], 0.5) && asked === 1 && /can.t be reached/.test(err?.message || ''));
+  }
+  check('Jackfish Lake Road runs out on the map: no star, says why', !r.ok && r.notes.some((n) => /ends on the map/.test(n)), JSON.stringify({ ok: r.ok, notes: r.notes }));
 }
 
 // ---------------------------------------------------------------- Dawson Creek

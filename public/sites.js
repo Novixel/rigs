@@ -239,7 +239,7 @@ export function stepIntent(text) {
 
 /** "From the hwy 40 traffic circle travel 22.5km" -> "hwy 40 traffic circle"; "From Dawson Creek take hwy 49" -> "Dawson Creek". */
 function startOf(t) {
-  const m = t.match(/^\W*(?:from|form|frm|start(?:ing)?(?:\s+(?:at|from|in))?|leave|leaving)\s+(.+)$/i);
+  const m = t.match(/^\W*(?:from|form|frm|start(?:ing)?(?:\s+(?:at|from|in))?|leave|leaving|(?:head(?:ing)?\s+)?out\s+of|outta)\s+(.+)$/i);
   if (!m) return null;
   const rest = m[1].replace(/^(?:(?:the|a|an)\s+)+/i, '');
   const lm = rest.match(LANDMARK_START);
