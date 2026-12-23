@@ -62,7 +62,7 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
 - **Your rig moved**: a site saved from a rig remembers which well the rig was on. When the rig reports a new well, the app
   says so: a toast, "1 moved" on My sites, and a note on the site with **Show the new spot** / **Got it**.
 - **Save route for offline**: on a site with pins, saves the street map along the route into its own cache, so the map draws
-  with no signal. That's zoom 11–15, plus zoom 16 at each turn and the site, at most 700 tiles, along with the Alberta grid.
+  with no signal. That's zoom 11–15, plus zoom 16 at each turn and the site, at most 700 tiles, along with the Alberta and BC grid.
   Satellite is not pre-fetched: Esri's terms don't allow offline saving outside ArcGIS, and OpenStreetMap's tile policy rules
   out bulk downloads at zoom 17+.
 - **Lease road view** (🛣 on a saved site, `public/drive.js`): for the last part of the trip, off the highway. Your position
@@ -93,6 +93,9 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
   phone, do the same and everything comes back. Details below.
 - **Map layers** (the **Layers** button, `public/layers.js`): tick what to show over the rigs. All off except the grid; choices
   are kept on the phone. Sources and licences: `docs/RESEARCH.md`.
+  - **Land grid (LSD / NTS)**, from zoom 9 in (a small "Zoom in for the LSD grid" label at zoom 7–8): Alberta's ATS
+    townships, sections and LSDs (Government of Alberta), and BC's grid from the BC Energy Regulator (`REFERENCE/GRID_EXT`,
+    BCER Open Data Licence): Peace River Block townships, sections and quarters, and the NTS grid (map sheet, block, unit).
   - **Lease roads**: the Government of Alberta's access and facility roads and the BC Energy Regulator's oil and gas road
     permits, in one style. Both have far more lease roads than OpenStreetMap (Gold Ck Rd: ~90 km vs 2 km; a Montney sample in BC:
     102 of 224 km missing from OSM). When 🧭 can't fit a route on OpenStreetMap alone, it adds the province's roads (BC: not

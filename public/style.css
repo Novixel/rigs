@@ -40,6 +40,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .layers button { border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 7px 10px;
   font-size: 13px; color: var(--muted); box-shadow: 0 2px 10px #0006; min-width: 74px; min-height: 44px; }
 .layers button.on { color: var(--text); border-color: var(--accent); }
+.grid-hint { font-size: 11.5px; color: var(--muted); background: #0009; border-radius: 8px; padding: 3px 7px; max-width: 86px;
+  text-align: center; line-height: 1.25; pointer-events: none; }
 
 /* ---------------------------------------------------------------- bottom sheet */
 .sheet { position: fixed; z-index: 1001; left: 0; right: 0; bottom: 0; background: var(--card);
@@ -47,7 +49,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   max-height: 46vh; max-height: 46dvh; display: flex; flex-direction: column; transition: max-height .22s ease; padding-bottom: var(--safe-b); }
 .sheet.full { max-height: calc(88vh - var(--safe-t)); max-height: calc(100dvh - 76px - var(--safe-t)); }
 .sheet.mini { max-height: 128px; }
-.handle { border: 0; background: transparent; padding: 12px 0 10px; flex: none; width: 100%; min-height: 32px; }
+.handle { border: 0; background: transparent; padding: 14px 0 14px; flex: none; width: 100%; min-height: 44px; touch-action: none; cursor: grab; }
 .handle span { display: block; width: 44px; height: 5px; border-radius: 3px; background: #3a404c; margin: 0 auto; }
 .panel { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 14px 14px; -webkit-overflow-scrolling: touch; }
 
