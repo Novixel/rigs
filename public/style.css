@@ -300,6 +300,7 @@ body.kb-open.has-bar #map { top: 0; }
 .lr-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .lr-text small { color: var(--muted); font-size: 13px; line-height: 1.35; }
 .lr-text small.src { font-size: 12px; }
+.lr-text small.down { color: #ffb15c; font-size: 12px; }   /* a government map service isn't answering */
 .swatch { flex: none; display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; margin-top: 4px; box-shadow: 0 0 0 1px #0006; }
 .swatch.wells { background: #7c3aed; }
 .swatch.fuel { background: #1e88e5; }
