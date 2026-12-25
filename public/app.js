@@ -101,6 +101,27 @@ const facilities = L.layerGroup([
   new ExportLayer('', { ...facOpts, service: AB_WELLS, dynamicLayers: AB_FAC_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Facilities © Gov. of Alberta, BC Energy Regulator' }),
   new ExportLayer('', { ...facOpts, service: BC_FAC, dynamicLayers: BC_FAC_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
 ]);
+// A government map service that's down draws nothing, which looks like GoToRig is broken. Say so once
+// (the first few pictures all fail, none loads) and mark it in Map layers, instead of leaving an empty map.
+const serviceDown = {};   // layer key -> who isn't answering
+function watchService(layer, key, who) {
+  let bad = 0, good = 0;
+  layer.on('add', () => { bad = 0; good = 0; });
+  layer.on('tileload', () => { good++; bad = 0; if (serviceDown[key] === who) delete serviceDown[key]; });
+  layer.on('tileerror', () => {
+    if (++bad < 4 || good > 0 || !navigator.onLine || serviceDown[key]) return;
+    serviceDown[key] = who;
+    toast(`${who} isn’t answering right now, so ${{ grid: 'the grid', roads: 'lease roads', wells: 'wells', fac: 'facilities' }[key]} can’t show there. It’s their server; try again later.`, 7000);
+    if (state.view?.type === 'layers') render();
+  });
+}
+{
+  const [abW, bcW] = wells.getLayers(), [abF, bcF] = facilities.getLayers();
+  watchService(abW, 'wells', 'Alberta’s energy map (AER)'); watchService(bcW, 'wells', 'BC Energy Regulator’s map');
+  watchService(abF, 'fac', 'Alberta’s energy map (AER)'); watchService(bcF, 'fac', 'BC Energy Regulator’s map');
+  watchService(abRoads, 'roads', 'Alberta’s access road map'); watchService(bcRoads, 'roads', 'BC Energy Regulator’s road map');
+  watchService(abGrid, 'grid', 'Alberta’s township grid service'); watchService(bcGrid, 'grid', 'BC Energy Regulator’s grid service');
+}
 map.attributionControl.setPrefix(false);
 
 // Rigs far apart stay single dots; a crowd of them (Grande Prairie, Drayton Valley) becomes one
@@ -963,7 +984,7 @@ function renderLayers() {
     const [title, what, src] = LAYER_INFO[k];
     return `<li><label class="layer-row"><input type="checkbox" data-layer="${k}" ${layersOn[k] ? 'checked' : ''}>
       <span class="swatch ${k}" aria-hidden="true"></span>
-      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small></span></label></li>`;
+      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small>${serviceDown[k] ? `<small class="down">${esc(serviceDown[k])} isn’t answering right now. It’s their server; try again later.</small>` : ''}</span></label></li>`;
   }).join('')}</ul>
     <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
       fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
