@@ -134,15 +134,23 @@ async function placeCells(kind) {
 }
 
 // The well and facility copy: a square's dots change at most daily, so the server keeps each for 30 minutes
-// and phones and Cloudflare for an hour.
+// and phones for an hour, once all four sources' first copies are in. Before that (an empty or restored
+// database) a square may be empty only for now, so nobody keeps it.
 const energyCache = new Map();   // 'kind/cy/cx' -> { at, body }
-async function energyBody(kind, cy, cx) {
+let energyDone = { at: 0, ok: false };
+async function energyFilled() {
+  if (energyDone.ok || Date.now() - energyDone.at < 60_000) return energyDone.ok;
+  const st = (await kvStore.get('energy:state').catch(() => null)) || {};
+  energyDone = { at: Date.now(), ok: ['bcer-well', 'bcer-fac', 'st102', 'st37'].every((k) => st[k]?.ok) };
+  return energyDone.ok;
+}
+async function energyBody(kind, cy, cx, keep) {
   const k = `${kind}/${cy}/${cx}`, c = energyCache.get(k);
-  if (c && Date.now() - c.at < 30 * 60_000) return c.body;
+  if (keep && c && Date.now() - c.at < 30 * 60_000) return c.body;
   const items = await energyCell(db(), kind, cy, cx);
   const body = JSON.stringify({ v: 1, kind, items });
   if (energyCache.size > 3000) energyCache.clear();
-  energyCache.set(k, { at: Date.now(), body });
+  if (keep) energyCache.set(k, { at: Date.now(), body });
   return body;
 }
 
@@ -189,7 +197,7 @@ async function api(req, res, path, url) {
     const cy = +en[2], cx = +en[3];
     if (!energyCellOk(cy, cx)) return json(req, res, 404, { error: 'outside Alberta and BC' });
     if (!dbReady) return json(req, res, 200, { v: 1, kind: en[1], items: [], live: false });
-    try { return send(req, res, 200, await energyBody(en[1], cy, cx), TYPES['.json'], { 'Cache-Control': 'public, max-age=3600' }); }
+    try { const keep = await energyFilled(); return send(req, res, 200, await energyBody(en[1], cy, cx, keep), TYPES['.json'], { 'Cache-Control': keep ? 'public, max-age=3600' : 'no-cache' }); }
     catch (e) { console.error('energy cell:', e.message); return json(req, res, 503, { error: 'not available' }); }
   }
   if (path === '/api/energy/at') {
