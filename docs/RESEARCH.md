@@ -48,6 +48,23 @@ The regulators publish which contractor and rig is on which well, every day, for
 | Pullouts and rest stops | OSM `highway=rest_area/services/emergency_bay`, `parking=layby`, `hgv=designated` parking, named brake checks / chain-ups / turnouts; BC Ministry of Transportation rest areas (DataBC `MOT_REST_AREAS_SP`) | ODbL; OGL-BC | Overpass + WFS, weekly | 844 stops: 391 rest areas (211 with BC's toilets / truck room / season), 282 pullouts, 136 service stops, 20 brake checks, 8 chain-ups, 7 truck parking. Alberta publishes no rest area dataset (open.alberta.ca searched). |
 | Places to stay | OSM hotels, motels, guest houses, hostels, RV parks, campgrounds | ODbL | Overpass, weekly | Work camps have no consistent OSM tag. |
 
+### GoToRig's own copy of wells and facilities (December 2026)
+
+AER's GeoView map server (`gis.energy.gov.ab.ca`) answered 404 for everything from Dec 25, 2026; `gis.aer.ca` and
+`gisservices.aer.ca` timed out. AER's file downloads kept working, so the copy is filled from them:
+
+| Data | File | Updated | Rows (Dec 2026) | Notes |
+|---|---|---|---|---|
+| Alberta wells | ST37 "List of Wells in Alberta", `static.aer.ca/prd/documents/sts/st37/ST_37_Excel.zip` (197 MB), sheet `ST37_SH.xlsx` (surface holes) | monthly | 541,952 licences, 541,401 kept | One row per **licence** (GeoView has one per UWI): licence number, licensee, licence status and date, spud and final drill dates, H₂S category, surface LSD, surface lat/lon. The shapefile version was retired for a geodatabase; the Excel zip is read with no packages (7 s). Domestic water wells left out. |
+| Alberta facilities | ST102 "Facility List" shapefile, `www.aer.ca/data/codes/ST102-SHP.zip` (14 MB), GCS_NAD83 points | monthly | 125,431 | Facility id, name, operator, sub-type, licence, licensee, status. **No sour flag** (GeoView's layer had one): Alberta facilities from the copy have no red outline. `ActiveFacility.txt` is daily but has no coordinates (LSD only). |
+| BC wells, facilities | BCER `PASR_WELL_SURFACE_STATE_PT`, `PASR_FACILITY_PT` query, 2,000 at a time | daily | 34,724 wells, 11,729 facilities | Same fields as the taps. |
+
+**AER terms** (aer.ca/copyright-and-disclaimer, read Dec 26, 2026): free to reproduce for personal and public
+**non-commercial** use without asking, if the AER is named as the source and it isn't presented as official or endorsed.
+"Reproduction of multiple copies … for the purposes of commercial redistribution is prohibited except with prior written
+permission of the AER" (media@aer.ca). GoToRig is free today; if Pro, deals or ads go on, keep wells and facilities free or
+ask AER first. BCER Open Data Licence allows any use with attribution.
+
 ### Looked at, not used (licence)
 
 - **BC Digital Road Atlas** (`WHSE_BASEMAPPING.DRA_DGTL_ROAD_ATLAS_MPAR_SP`): every road in BC, resource roads included.

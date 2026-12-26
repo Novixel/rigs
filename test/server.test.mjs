@@ -112,6 +112,13 @@ try {
   check('server: drilled-not-completed wells by square (Groundbirch / Montney), both regulators credited', nw.items.some((r) => r[2] === 'bc') && /BC Energy Regulator/.test(nw.source) && /Alberta/.test(nw.source), `${nw.items?.length} items`);
   const stops = await (await fetch(`${base}/api/places/stop/49/-122`)).json();
   check('server: pullouts on the Coquihalla / Hope square (brake checks, BC rest areas credited)', stops.items.some((r) => r[2] === 'brake') && stops.items.some((r) => /^bc\d+$/.test(r[6])) && /Ministry of Transportation/.test(stops.source), `${stops.items?.length} items`);
+  // GoToRig's own well and facility copy: no database here, so empty squares and taps, never an error
+  const en = await (await fetch(`${base}/api/energy/well/220/-238`)).json();
+  check('server: /api/energy/well/<square> answers empty without a database', Array.isArray(en.items) && en.items.length === 0 && en.live === false, JSON.stringify(en));
+  const enAt = await (await fetch(`${base}/api/energy/at?lat=55.17&lon=-118.8&r=40`)).json();
+  check('server: /api/energy/at answers empty without a database', Array.isArray(enAt.wells) && Array.isArray(enAt.facs), JSON.stringify(enAt));
+  const enOdd = await Promise.all(['/api/energy/well/100/-238', '/api/energy/gas/220/-238', '/api/energy/at?lat=10&lon=-118'].map((p) => fetch(base + p).then((r) => r.status)));
+  check('server: well squares outside Alberta and BC, odd kinds and far taps refused', enOdd.join() === '404,404,400', enOdd.join());
   const odd = await Promise.all(['/api/places/fuel/55/-119', '/api/places/fuel/70/-120', '/api/places/gold/55/-120', '/api/places/fuel/55/-120/x'].map((p) => fetch(base + p).then((r) => r.status)));
   check('server: places only for real Alberta / BC squares and layers', odd.every((x) => x === 404), odd.join());
   check('server: security policy allows the two well map services', /img-src[^;]*https:\/\/gis\.energy\.gov\.ab\.ca[^;]*https:\/\/geoweb-ags\.bc-er\.ca/.test(hd('content-security-policy'))

@@ -149,6 +149,48 @@ create table if not exists kv (                     -- small state that must out
   value       jsonb not null,
   updated_at  timestamptz not null default now()
 );
+-- GoToRig's own copy of every well and facility in Alberta and BC (server/energy.mjs), so a government map
+-- server outage doesn't blank the map. Nothing is deleted: a site its source stops listing gets removed_at.
+create table if not exists energy_sites (
+  kind        text not null check (kind in ('well', 'fac')),
+  prov        text not null check (prov in ('ab', 'bc')),
+  id          text not null,                  -- AB well: licence number; BC well: WA number; facilities: their ids
+  lat         double precision not null,
+  lon         double precision not null,
+  gone        boolean not null default false, -- abandoned / reclaimed / cancelled: a small grey dot (facilities: not drawn)
+  data        jsonb not null,                 -- what a tap shows (operator, status, dates…)
+  hash        text not null,                  -- of the above, to spot a change cheaply
+  source      text not null,                  -- aer-st37 | aer-st102 | bcer
+  first_seen  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  removed_at  timestamptz,
+  primary key (kind, prov, id)
+);
+create index if not exists energy_sites_geo on energy_sites (kind, lat, lon) where removed_at is null;
+create table if not exists energy_changes (         -- every addition, change, removal and return after the first fill
+  id          bigserial primary key,
+  at          timestamptz not null default now(),
+  kind        text not null,
+  prov        text not null,
+  site_id     text not null,
+  change      text not null check (change in ('added', 'changed', 'removed', 'back')),
+  diff        jsonb,                          -- changed / back: { field: [before, after] }
+  site        jsonb,                          -- added: the whole site
+  source      text not null,
+  version     text not null default ''        -- the source file's date (AER) or the day (BCER)
+);
+create index if not exists energy_changes_site on energy_changes (kind, prov, site_id, at desc);
+create index if not exists energy_changes_at on energy_changes (at);
+create table if not exists energy_runs (            -- each refresh of a source: when, which file, what changed
+  id          serial primary key,
+  at          timestamptz not null default now(),
+  source      text not null,
+  kind        text not null,
+  prov        text not null,
+  version     text not null default '',
+  ok          boolean not null,
+  counts      jsonb
+);
 create table if not exists road_cache (             -- OpenStreetMap roads for route searches (server/roads.mjs): public map data, gzipped
   key         text primary key,                     -- sha-256 of the Overpass query
   body        bytea not null,

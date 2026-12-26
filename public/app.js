@@ -30,6 +30,7 @@ import { pickDeal } from './deals.js';
 import { newIdeaRef, tipLink } from './tip.js';
 import { micsEverywhere } from './dictate.js';
 import { flickAway, tapOutside } from './flick.js';
+import { energyCellsFor, COPY_SOURCE } from './energy.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -92,35 +93,84 @@ const leaseRoads = L.layerGroup([abRoads, bcRoads]);
 // Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and
 // grey, drilled but not completed (last 12 months) big and green.
 // dpi matches the sharper picture asked for on high-density screens, so the dots stay full size.
-const wellOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells' };
-const wells = L.layerGroup([
-  new ExportLayer('', { ...wellOpts, service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' }),
-  new ExportLayer('', { ...wellOpts, service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
-]);   // (+ green dots for drilled-not-completed wells: drawPois, from GoToRig's server)
+const wellOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells-gov' };
+// Under the governments' pictures: GoToRig's own copy of every well and facility (server/energy.mjs),
+// drawn in the same style, so the map isn't blank when a government server is down (AER's GeoView was
+// down for days at Christmas 2026). When their pictures load, they draw on top: the newest wells, live.
+const energyCells = new Map();   // 'kind/cy/cx' -> rows | Promise
+function energyCell(kind, key) {
+  const k = kind + '/' + key, have = energyCells.get(k);
+  if (have) return have;
+  const p = fetch(`api/energy/${k}`, { signal: AbortSignal.timeout(20000) }).then((r) => (r.ok ? r.json() : { items: [] }))
+    .then((j) => { const rows = Array.isArray(j.items) ? j.items : []; energyCells.set(k, rows); return rows; })
+    .catch(() => { energyCells.delete(k); return []; });   // offline or busy: try again when the map moves
+  energyCells.set(k, p);
+  return p;
+}
+const EnergyDots = L.GridLayer.extend({
+  createTile(c, done) {
+    const tile = L.DomUtil.create('canvas', 'energy-tile'), size = this.getTileSize(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    tile.width = size.x * dpr; tile.height = size.y * dpr;
+    const b = this._tileCoordsToBounds(c), pad = 0.003;
+    const keys = energyCellsFor(b.getSouth() - pad, b.getWest() - pad, b.getNorth() + pad, b.getEast() + pad);
+    Promise.all(keys.map((k) => energyCell(this.options.kind, k))).then((lists) => {
+      const g = tile.getContext('2d'), origin = c.scaleBy(size), fac = this.options.kind === 'fac';
+      g.scale(dpr, dpr);
+      const at = (row) => this._map.project([row[0], row[1]], c.z).subtract(origin);
+      const inTile = (p) => p.x > -10 && p.y > -10 && p.x < size.x + 10 && p.y < size.y + 10;
+      // Wells: done-with ones small and grey underneath, the rest violet on top. Facilities: teal squares, red edge if sour.
+      for (const pass of fac ? [0] : [1, 0]) {
+        for (const rows of lists) for (const row of rows) {
+          if (!fac && (row[2] & 1) !== pass) continue;
+          const p = at(row);
+          if (!inTile(p)) continue;
+          g.beginPath();
+          if (fac) {
+            g.rect(p.x - 5, p.y - 5, 10, 10); g.fillStyle = '#0d9488'; g.fill();
+            g.lineWidth = row[2] & 2 ? 2.5 : 1; g.strokeStyle = row[2] & 2 ? '#dc2626' : '#fff'; g.stroke();
+          } else if (pass) {
+            g.arc(p.x, p.y, 3.3, 0, 2 * Math.PI); g.fillStyle = 'rgba(128,134,150,.82)'; g.fill();
+            g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,.67)'; g.stroke();
+          } else {
+            g.arc(p.x, p.y, 4.5, 0, 2 * Math.PI); g.fillStyle = '#7c3aed'; g.fill();
+            g.lineWidth = 1; g.strokeStyle = '#fff'; g.stroke();
+          }
+        }
+      }
+      done(null, tile);
+    });
+    return tile;
+  },
+});
+const ownWells = new EnergyDots({ kind: 'well', minZoom: MIN_ZOOM.wells, maxZoom: 19, className: 'wells-copy', attribution: 'Wells: GoToRig’s copy of AER and BCER data' });
+const ownFacs = new EnergyDots({ kind: 'fac', minZoom: MIN_ZOOM.fac, maxZoom: 19, className: 'fac-copy' });
+const abWellsGov = new ExportLayer('', { ...wellOpts, service: AB_WELLS, dynamicLayers: AB_WELL_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Wells © Gov. of Alberta, BC Energy Regulator' });
+const bcWellsGov = new ExportLayer('', { ...wellOpts, service: BC_WELLS, dynamicLayers: BC_WELL_STYLE, bounds: BC_BOUNDS, keep: touchesBC });
+const wells = L.layerGroup([ownWells, abWellsGov, bcWellsGov]);   // (+ green dots for drilled-not-completed wells: drawPois, from GoToRig's server)
 // Facilities (batteries, compressors, plants…): teal squares, red outline where sour / H2S is on record.
-const facOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.fac, maxZoom: 19, className: 'facilities' };
-const facilities = L.layerGroup([
-  new ExportLayer('', { ...facOpts, service: AB_WELLS, dynamicLayers: AB_FAC_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Facilities © Gov. of Alberta, BC Energy Regulator' }),
-  new ExportLayer('', { ...facOpts, service: BC_FAC, dynamicLayers: BC_FAC_STYLE, bounds: BC_BOUNDS, keep: touchesBC }),
-]);
+const facOpts = { dpi: true, crossOrigin: 'anonymous', minZoom: MIN_ZOOM.fac, maxZoom: 19, className: 'fac-gov' };
+const abFacsGov = new ExportLayer('', { ...facOpts, service: AB_WELLS, dynamicLayers: AB_FAC_STYLE, bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Facilities © Gov. of Alberta, BC Energy Regulator' });
+const bcFacsGov = new ExportLayer('', { ...facOpts, service: BC_FAC, dynamicLayers: BC_FAC_STYLE, bounds: BC_BOUNDS, keep: touchesBC });
+const facilities = L.layerGroup([ownFacs, abFacsGov, bcFacsGov]);
 // A government map service that's down draws nothing, which looks like GoToRig is broken. Say so once
 // (the first few pictures all fail, none loads) and mark it in Map layers, instead of leaving an empty map.
-const serviceDown = {};   // layer key -> who isn't answering
-function watchService(layer, key, who) {
+const serviceDown = {}, serviceCopy = {};   // layer key -> who isn't answering; and whether GoToRig's copy stands in
+function watchService(layer, key, who, copy = false) {
   let bad = 0, good = 0;
   layer.on('add', () => { bad = 0; good = 0; });
   layer.on('tileload', () => { good++; bad = 0; if (serviceDown[key] === who) delete serviceDown[key]; });
   layer.on('tileerror', () => {
+    if (copy) serviceCopy[key] = true;
     if (++bad < 4 || good > 0 || !navigator.onLine || serviceDown[key]) return;
     serviceDown[key] = who;
-    toast(`${who} isn’t answering right now, so ${{ grid: 'the grid', roads: 'lease roads', wells: 'wells', fac: 'facilities' }[key]} can’t show there. It’s their server; try again later.`, 7000);
+    const what = { grid: 'the grid', roads: 'lease roads', wells: 'wells', fac: 'facilities' }[key];
+    toast(copy ? `${who} isn’t answering right now. Showing GoToRig’s own copy of the ${what} instead.` : `${who} isn’t answering right now, so ${what} can’t show there. It’s their server; try again later.`, 7000);
     if (state.view?.type === 'layers') render();
   });
 }
 {
-  const [abW, bcW] = wells.getLayers(), [abF, bcF] = facilities.getLayers();
-  watchService(abW, 'wells', 'Alberta’s energy map (AER)'); watchService(bcW, 'wells', 'BC Energy Regulator’s map');
-  watchService(abF, 'fac', 'Alberta’s energy map (AER)'); watchService(bcF, 'fac', 'BC Energy Regulator’s map');
+  watchService(abWellsGov, 'wells', 'Alberta’s energy map (AER)', true); watchService(bcWellsGov, 'wells', 'BC Energy Regulator’s map', true);
+  watchService(abFacsGov, 'fac', 'Alberta’s energy map (AER)', true); watchService(bcFacsGov, 'fac', 'BC Energy Regulator’s map', true);
   watchService(abRoads, 'roads', 'Alberta’s access road map'); watchService(bcRoads, 'roads', 'BC Energy Regulator’s road map');
   watchService(abGrid, 'grid', 'Alberta’s township grid service'); watchService(bcGrid, 'grid', 'BC Energy Regulator’s grid service');
 }
@@ -933,7 +983,7 @@ function renderPlace(v) {
 // A tapped well pad (layers.js): every well at that surface spot.
 function wellCard(pad) {
   const n = pad.wells.length, shown = pad.wells.slice(0, 6), waiting = pad.wells.filter((w) => w.waiting).length;
-  const src = pad.prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  const copy = pad.wells[0].copy, src = copy ? `GoToRig’s copy of the ${COPY_SOURCE[copy] || 'regulator’s list'}` : pad.prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
   const dates = (w) => [w.drilled && `drilled ${w.drilled}`, w.spud && `spud ${w.spud}`, w.released && `rig released ${w.released}`,
     w.completed && `completed ${w.completed}`, !w.released && w.since && `status since ${w.since}`].filter(Boolean).map(esc).join(' · ');
   return `<div class="feature">
@@ -949,7 +999,7 @@ function wellCard(pad) {
 // Tapped facilities (layers.js): under a well card ("At this site"), or on their own.
 function facCard(list, underWell) {
   const shown = list.slice(0, 6), prov = list[0].prov;
-  const src = prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
+  const copy = list[0].copy, src = copy ? `GoToRig’s copy of the ${COPY_SOURCE[copy] || 'regulator’s list'}` : prov === 'ab' ? 'Government of Alberta energy map (GeoView)' : 'BC Energy Regulator';
   return `<div class="feature">
     <div class="kicker"><span class="swatch fac"></span>${underWell ? 'Facilities at this site' : list.length > 1 ? `${list.length} facilities here` : 'Facility'} · ${prov === 'ab' ? 'Alberta' : 'BC'}</div>
     ${underWell ? '' : `<h2>${esc(list[0].name || list[0].type)}</h2>`}
@@ -994,7 +1044,7 @@ function renderLayers() {
     const [title, what, src] = LAYER_INFO[k];
     return `<li><label class="layer-row"><input type="checkbox" data-layer="${k}" ${layersOn[k] ? 'checked' : ''}>
       <span class="swatch ${k}" aria-hidden="true"></span>
-      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small>${serviceDown[k] ? `<small class="down">${esc(serviceDown[k])} isn’t answering right now. It’s their server; try again later.</small>` : ''}</span></label></li>`;
+      <span class="lr-text"><b>${title}${locked(k) ? ' ' + PRO_TAG : ''}</b><small>${what}</small><small class="src">${src}${z < MIN_ZOOM[k] ? ' · zoom in to see' : ''}</small>${serviceDown[k] ? `<small class="down">${esc(serviceDown[k])} isn’t answering right now. ${serviceCopy[k] ? 'Showing GoToRig’s own copy instead.' : 'It’s their server; try again later.'}</small>` : ''}</span></label></li>`;
   }).join('')}</ul>
     <p class="hint">Everything here is free public data. Roads, wells and facilities come straight from the governments’ map services;
       fuel, pullouts and places to stay load a few KB at a time for the area on screen.</p>
@@ -1972,15 +2022,21 @@ async function findOilfieldAt(v, lat, lon, zoom, look) {
   const ab = inside(AB_BOUNDS) && touchesAB(lat, lon, lat, lon), bc = inside(BC_BOUNDS) && touchesBC(lat, lon, lat, lon);
   // undefined: not asked; null: asked, no answer
   const get = (want, url) => (want ? fetch(url, { signal: AbortSignal.timeout(12000) }).then((x) => x.json()).then((j) => (j.error ? null : j)).catch(() => null) : undefined);
-  const answers = await Promise.all([get(look.wells && ab, wq.ab), get(look.wells && bc, wq.bc), get(look.wells && bc, wq.bcLife), get(look.fac && ab, fq.ab), get(look.fac && bc, fq.bc)]);
+  // GoToRig's own copy, asked at the same time: it stands in for a province whose service doesn't answer.
+  const own = (ab || bc) && (look.wells || look.fac)
+    ? fetch(`api/energy/at?lat=${lat.toFixed(6)}&lon=${lon.toFixed(6)}&r=${Math.round(r)}&w=${look.wells ? 1 : 0}&f=${look.fac ? 1 : 0}`, { signal: AbortSignal.timeout(12000) })
+      .then((x) => (x.ok ? x.json() : null)).catch(() => null)
+    : null;
+  const answers = await Promise.all([get(look.wells && ab, wq.ab), get(look.wells && bc, wq.bc), get(look.wells && bc, wq.bcLife), get(look.fac && ab, fq.ab), get(look.fac && bc, fq.bc), own]);
   if (state.view !== v) return;   // they've moved on
-  const [abW, bcW, bcLife, abF, bcF] = answers;
-  const pad = nearestPad([...(abW ? parseWells('ab', abW) : []), ...(bcW ? addBcLife(parseWells('bc', bcW), bcLife) : [])], lat, lon);
-  const facs = nearestFacilities([...(abF ? parseFacilities('ab', abF) : []), ...(bcF ? parseFacilities('bc', bcF) : [])], lat, lon);
+  const [abW, bcW, bcLife, abF, bcF, mine] = answers;
+  const ours = (list, prov) => (mine?.[list] || []).filter((x) => x.prov === prov);
+  const pad = nearestPad([...(abW ? parseWells('ab', abW) : ours('wells', 'ab')), ...(bcW ? addBcLife(parseWells('bc', bcW), bcLife) : ours('wells', 'bc'))], lat, lon);
+  const facs = nearestFacilities([...(abF ? parseFacilities('ab', abF) : ours('facs', 'ab')), ...(bcF ? parseFacilities('bc', bcF) : ours('facs', 'bc'))], lat, lon);
   v.wellLookup = null;
   const asked = [abW, bcW, abF, bcF].filter((x) => x !== undefined);
   if (!pad && !facs.length) {
-    v.wellMiss = asked.length && asked.every((x) => x === null) ? 'The government map services didn’t answer. Try again in a bit.' : '';
+    v.wellMiss = asked.length && asked.every((x) => x === null) && !mine ? 'The government map services didn’t answer. Try again in a bit.' : '';
     return render();
   }
   // The pad if it's nearer the tap (or a facility sits on the same site, ~130 m: both show), else the facility.

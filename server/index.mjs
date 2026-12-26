@@ -5,6 +5,9 @@
 //   GET /api/places/<fuel|stop|stay|new>/<lat>/<lon>   fuel, pullouts, places to stay or drilled-not-completed
 //                      wells (server/newwells.mjs) in one map square
 //                      (server/places.mjs), for the map layers
+//   GET /api/energy/<well|fac>/<cy>/<cx>   GoToRig's own copy of the wells or facilities in one map square
+//                      (server/energy.mjs; squares in public/energy.js), drawn under the governments' map pictures
+//   GET /api/energy/at?lat=&lon=&r=&w=1&f=1   the stored card data under a tap, for when a government service is down
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals, tip } (ads, Pro, deals and tips are null while off)
@@ -40,6 +43,8 @@ import { runIngest } from './ingest.mjs';
 import { freshness } from '../public/fresh.js';
 import { DEFAULT_ALIASES } from '../public/aliases.js';
 import { cleanRoadAsk, roadsFor } from './roads.mjs';
+import { energyCell, energyAt } from './energy.mjs';
+import { energyCellOk } from '../public/energy.js';
 
 const ROOT = fileURLToPath(new URL('../public/', import.meta.url));
 const PORT = +process.env.PORT || 8080;
@@ -125,7 +130,35 @@ async function placeCells(kind) {
   return placesCache[kind].cells;
 }
 
-async function api(req, res, path) {
+// The well and facility copy: a square's dots change at most daily, so the server keeps each for 30 minutes
+// and phones and Cloudflare for an hour.
+const energyCache = new Map();   // 'kind/cy/cx' -> { at, body }
+async function energyBody(kind, cy, cx) {
+  const k = `${kind}/${cy}/${cx}`, c = energyCache.get(k);
+  if (c && Date.now() - c.at < 30 * 60_000) return c.body;
+  const items = await energyCell(db(), kind, cy, cx);
+  const body = JSON.stringify({ v: 1, kind, items });
+  if (energyCache.size > 3000) energyCache.clear();
+  energyCache.set(k, { at: Date.now(), body });
+  return body;
+}
+
+async function api(req, res, path, url) {
+  const en = path.match(/^\/api\/energy\/(well|fac)\/(-?\d{1,4})\/(-?\d{1,4})$/);
+  if (en) {
+    const cy = +en[2], cx = +en[3];
+    if (!energyCellOk(cy, cx)) return json(req, res, 404, { error: 'outside Alberta and BC' });
+    if (!dbReady) return json(req, res, 200, { v: 1, kind: en[1], items: [], live: false });
+    try { return send(req, res, 200, await energyBody(en[1], cy, cx), TYPES['.json'], { 'Cache-Control': 'public, max-age=3600' }); }
+    catch (e) { console.error('energy cell:', e.message); return json(req, res, 503, { error: 'not available' }); }
+  }
+  if (path === '/api/energy/at') {
+    const q = url?.searchParams || new URLSearchParams(), lat = +q.get('lat'), lon = +q.get('lon'), r = Math.min(500, Math.max(5, +q.get('r') || 30));
+    if (!(lat >= 48 && lat <= 61 && lon >= -140 && lon <= -109)) return json(req, res, 400, { error: 'outside Alberta and BC' });
+    if (!dbReady) return json(req, res, 200, { wells: [], facs: [], live: false });
+    try { return json(req, res, 200, await energyAt(db(), lat, lon, r, { wells: q.get('w') !== '0', fac: q.get('f') !== '0' }), { 'Cache-Control': 'public, max-age=600' }); }
+    catch (e) { console.error('energy at:', e.message); return json(req, res, 503, { error: 'not available' }); }
+  }
   const pl = path.match(/^\/api\/places\/(fuel|stop|stay|new)\/(-?\d{1,3})\/(-?\d{1,3})$/);
   if (pl) {
     const lat = +pl[2], lon = +pl[3];
@@ -388,7 +421,7 @@ const server = createServer(async (req, res) => {
     // One address for search engines: the Railway one sends people to gotorig.ca (the API still answers there).
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
     if (host === 'gotorig.up.railway.app' && !path.startsWith('/api/')) { res.writeHead(301, { ...BASE_HEADERS, Location: SITE + req.url }); return res.end(); }
-    if (path.startsWith('/api/')) return await api(req, res, path);
+    if (path.startsWith('/api/')) return await api(req, res, path, url);
     if (path === '/robots.txt') return send(req, res, 200, ROBOTS, TYPES['.txt'], { 'Cache-Control': 'public, max-age=3600' });
     if (path === '/sitemap.xml') { const d = JSON.parse(await rigsPayload()); return send(req, res, 200, sitemapXml(d.rigs, d.generated), TYPES['.xml'], { 'Cache-Control': 'public, max-age=3600' }); }
     if (path === '/favicon.ico') return await serveStatic(req, res, '/icons/icon-192.png');

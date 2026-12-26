@@ -1,6 +1,6 @@
 // Pull the latest AER (ST49 + ST1) and BCER rig data into Postgres, and for the map layers (weekly)
 // the fuel, pullout and places-to-stay lists (server/places.mjs) and (daily) the drilled-but-not-
-// completed wells (server/newwells.mjs).
+// completed wells (server/newwells.mjs), and GoToRig's own copy of every well and facility (server/energy.mjs).
 //   node server/ingest.mjs        one run, then exit (the Railway cron service runs this 4x a day)
 // The web server also calls runIngest() once at boot when the database has no data yet.
 import { resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { buildRigData } from '../scripts/build-data.mjs';
 import { db, migrate, kvStore, saveRun, closeDb } from './db.mjs';
 import { refreshPlaces } from './places.mjs';
 import { refreshNewWells } from './newwells.mjs';
+import { refreshEnergy } from './energy.mjs';
 
 const LOCK = 7_461_001;   // pg advisory lock id: one ingest at a time across services
 
@@ -34,6 +35,8 @@ export async function runIngest({ days = 60 } = {}) {
     // Fuel and places to stay (map layers): weekly, and never a reason for the rig update to fail.
     try { await refreshPlaces(kvStore, { log }); } catch (e) { log('places not refreshed: ' + e.message); }
     try { await refreshNewWells(kvStore, { log }); } catch (e) { log('drilled-not-completed wells not refreshed: ' + e.message); }
+    // GoToRig's own copy of the wells and facilities (BC daily, Alberta's monthly files when they change).
+    try { await refreshEnergy(p, kvStore, { log }); } catch (e) { log('well and facility copy not refreshed: ' + e.message); }
     return { ok: true, rigs: data.rigs.length };
   } catch (e) {
     log('failed: ' + e.message);

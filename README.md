@@ -105,6 +105,15 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
     record (a daily list on GoToRig's server, `server/newwells.mjs`). Tap a well for its pad: licence, operator, status, and in
     BC spud / rig release / completion dates.
   - **Facilities** (batteries, compressors, plants…; Alberta GeoView, BCER): red outline where the record lists sour gas (H₂S).
+  - **GoToRig's own copy of the wells and facilities** (`server/energy.mjs`), so a government map server outage doesn't blank
+    the map (AER's GeoView was down for days at Christmas 2026). The ingest service keeps every well licence and facility in
+    Postgres: Alberta from AER's ST37 well list and ST102 facility shapefile (monthly files, checked daily), BC from the
+    regulator's services (daily). The app draws the dots from it by map square (`/api/energy/<well|fac>/<cy>/<cx>`), in the
+    same style, with the governments' own pictures on top when they answer; a tap uses the copy for a province whose service
+    is down (`/api/energy/at`). Nothing is deleted: `energy_changes` keeps every addition, change (the fields, before and
+    after), removal and return after the first fill, and `energy_runs` each refresh. About 715,000 sites, 330 MB.
+    **AER data is free for non-commercial use with the AER named; commercial redistribution needs AER's written permission,
+    so keep wells and facilities free if Pro or ads are ever turned on, or ask AER first.**
   - **Fuel stops** (UFA, Co-op and cardlocks marked), **pullouts and rest stops** (with BC's highway rest areas) and **places to
     stay**: OpenStreetMap, refreshed weekly, sent by map square (`server/places.mjs`).
   - Each province's map pictures are only asked for on its side of the border, and nothing loads for a layer that's off.
@@ -144,6 +153,7 @@ public/            static site (no framework, no build step)
   checkin.js       site check-ins: status rules (3 phones, 10 days), stopped-near-a-site, note cleaning
   dictate.js       talk instead of type: a mic in every text box (the phone's own speech to text)
   flick.js         pop-ups that flick away or close with a tap outside
+  energy.js        the map squares of GoToRig's well and facility copy (shared with the server)
   restore.js       back up with email: what's backed up, cleaned; email and code checks
   fresh.js         freshness score and "probably moved"
   aliases.js       road, rig and operator nicknames (built-in + from the server)
@@ -161,6 +171,7 @@ test/server.test.mjs    freshness, aliases, the server with no database (fallbac
 test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real roads for Excalibur 11), corrections
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
+test/energy.test.mjs    the well and facility copy: AER's spreadsheet zip and shapefile read with no packages, rows to sites, changes over time, squares
 test/ux.test.mjs        which boxes get a mic, spoken words into a box, what counts as a flick or a tap
 test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
 test/dirsearch.test.mjs finding a site from directions: shorthand, miles, reversed sheets, named roads first, km from the
