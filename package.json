@@ -13,7 +13,7 @@
     "serve": "node scripts/serve.mjs",
     "data": "node scripts/build-data.mjs",
     "grid": "node scripts/build-grid.mjs",
-    "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs && node test/server.test.mjs && node test/extras.test.mjs && node test/drive.test.mjs && node test/checkin.test.mjs && node test/restore.test.mjs && node test/dirsearch.test.mjs && node test/ux.test.mjs && node test/energy.test.mjs",
+    "test": "node test/geo.test.mjs && node test/features.test.mjs && node test/follow.test.mjs && node test/server.test.mjs && node test/extras.test.mjs && node test/drive.test.mjs && node test/checkin.test.mjs && node test/restore.test.mjs && node test/dirsearch.test.mjs && node test/ux.test.mjs && node test/energy.test.mjs && node test/leaseroads.test.mjs",
     "publish:pages": "node scripts/publish-pages.mjs",
     "review": "node server/review.mjs",
     "backup": "node server/backup.mjs",

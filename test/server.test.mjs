@@ -119,6 +119,13 @@ try {
   check('server: /api/energy/at answers empty without a database', Array.isArray(enAt.wells) && Array.isArray(enAt.facs), JSON.stringify(enAt));
   const enOdd = await Promise.all(['/api/energy/well/100/-238', '/api/energy/gas/220/-238', '/api/energy/at?lat=10&lon=-118'].map((p) => fetch(base + p).then((r) => r.status)));
   check('server: well squares outside Alberta and BC, odd kinds and far taps refused', enOdd.join() === '404,404,400', enOdd.join());
+  const rd = await (await fetch(`${base}/api/roads/220/-238`)).json();
+  check('server: /api/roads/<square> answers empty without a database', Array.isArray(rd.ab) && Array.isArray(rd.bc) && rd.live === false, JSON.stringify(rd));
+  const rdIn = await (await fetch(`${base}/api/roads/in?p=ab&k=main&s=55&w=-119&n=55.5&e=-118`)).json();
+  check('server: /api/roads/in says not ready without a database (the app asks the government instead)', rdIn.ready === false && Array.isArray(rdIn.items), JSON.stringify(rdIn));
+  const rdOdd = await Promise.all(['/api/roads/100/-238', '/api/roads/in?p=sk&k=all&s=55&w=-119&n=55.5&e=-118', '/api/roads/in?p=bc&k=main&s=55&w=-121&n=55.5&e=-120',
+    '/api/roads/in?p=ab&k=all&s=50&w=-119&n=55&e=-110', '/api/roads/in?p=ab&k=all&s=55&w=-119&n=54&e=-118'].map((p) => fetch(base + p).then((r) => r.status)));
+  check('server: road squares outside, odd provinces and kinds, huge or upside-down boxes refused', rdOdd.join() === '404,400,400,400,400', rdOdd.join());
   const odd = await Promise.all(['/api/places/fuel/55/-119', '/api/places/fuel/70/-120', '/api/places/gold/55/-120', '/api/places/fuel/55/-120/x'].map((p) => fetch(base + p).then((r) => r.status)));
   check('server: places only for real Alberta / BC squares and layers', odd.every((x) => x === 404), odd.join());
   check('server: security policy allows the two well map services', /img-src[^;]*https:\/\/gis\.energy\.gov\.ab\.ca[^;]*https:\/\/geoweb-ags\.bc-er\.ca/.test(hd('content-security-policy'))

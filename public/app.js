@@ -31,6 +31,7 @@ import { newIdeaRef, tipLink } from './tip.js';
 import { micsEverywhere } from './dictate.js';
 import { flickAway, tapOutside } from './flick.js';
 import { energyCellsFor, COPY_SOURCE } from './energy.js';
+import { roadStyle, copyToFeatures, decodeLine } from './leaseroads.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -85,11 +86,61 @@ const bcGrid = new ExportLayer('', { service: BC_GRID, crossOrigin: 'anonymous',
 const grid = L.layerGroup([abGrid, bcGrid]);
 // Lease roads, the ones OpenStreetMap is missing: Alberta's access and facility roads, and the BC
 // Energy Regulator's oil and gas road permits, drawn in Alberta's colours (layers.js).
+// Underneath: GoToRig's own copy of both (server/leaseroads.mjs), drawn the same way, so the roads stay on
+// the map when a government server is down. The governments' pictures draw on top when they load.
+const roadCells = new Map();   // 'cy/cx' -> { ab, bc } | Promise
+function roadCell(key) {
+  const have = roadCells.get(key);
+  if (have) return have;
+  const p = fetch(`api/roads/${key}`, { signal: AbortSignal.timeout(25000) }).then((r) => (r.ok ? r.json() : {}))
+    .then((j) => { const v = { ab: Array.isArray(j.ab) ? j.ab : [], bc: Array.isArray(j.bc) ? j.bc : [] }; if (roadCells.size > 200) roadCells.clear(); roadCells.set(key, v); return v; })
+    .catch(() => { roadCells.delete(key); return { ab: [], bc: [] }; });
+  roadCells.set(key, p);
+  return p;
+}
+const lineCache = new Map();   // encoded line -> [[lat, lon], …]
+const linePts = (s) => { let p = lineCache.get(s); if (!p) { if (lineCache.size > 60000) lineCache.clear(); p = decodeLine(s); lineCache.set(s, p); } return p; };
+const RoadLines = L.GridLayer.extend({
+  createTile(c, done) {
+    const tile = L.DomUtil.create('canvas', 'road-tile'), size = this.getTileSize(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    tile.width = size.x * dpr; tile.height = size.y * dpr;
+    const b = this._tileCoordsToBounds(c), pad = 0.002;
+    const keys = energyCellsFor(b.getSouth() - pad, b.getWest() - pad, b.getNorth() + pad, b.getEast() + pad);
+    Promise.all(keys.map(roadCell)).then((cells) => {
+      if (!this._map) return done(null, tile);
+      const g = tile.getContext('2d'), origin = c.scaleBy(size);
+      g.scale(dpr, dpr); g.lineCap = 'round'; g.lineJoin = 'round';
+      const S = b.getSouth() - pad, N = b.getNorth() + pad, W = b.getWest() - pad, E = b.getEast() + pad;
+      const seen = new Set(), list = [];
+      for (const cell of cells) for (const prov of ['ab', 'bc']) for (const [cls, line] of cell[prov] || []) {
+        if (seen.has(line)) continue;   // a line crossing two squares comes in both
+        seen.add(line);
+        list.push({ prov, cls, line, st: roadStyle(prov, cls) });
+      }
+      list.sort((x, y) => x.st.z - y.st.z);
+      // Their pictures are drawn big and shrunk, so their lines look bolder zoomed out: match that.
+      const thick = c.z <= 11 ? 1.6 : c.z === 12 ? 1.5 : c.z === 13 ? 1.2 : 1;
+      for (const { line, st } of list) {
+        const pts = linePts(line);
+        let s = 90, n = -90, w = 180, e = -180;
+        for (const [la, lo] of pts) { if (la < s) s = la; if (la > n) n = la; if (lo < w) w = lo; if (lo > e) e = lo; }
+        if (s > N || n < S || w > E || e < W) continue;   // nowhere near this tile
+        const [colour, width, dash] = st.s;
+        g.beginPath();
+        pts.forEach(([la, lo], i) => { const p = this._map.project([la, lo], c.z).subtract(origin); i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y); });
+        g.strokeStyle = colour; g.lineWidth = dash ? width : width * thick; g.setLineDash(dash || []); g.stroke();
+      }
+      done(null, tile);
+    });
+    return tile;
+  },
+});
+const ownRoads = new RoadLines({ minZoom: 10, maxZoom: 19, className: 'roads-copy', attribution: 'Lease roads: GoToRig’s copy' });
 const abRoads = new ExportLayer('', { service: AB_ROADS, layers: 'show:0', crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
   bounds: AB_BOUNDS, keep: touchesAB, attribution: 'Access roads © Government of Alberta (OGL-Alberta)' });
 const bcRoads = new ExportLayer('', { service: BC_ROADS, dynamicLayers: BC_ROAD_STYLE, crossOrigin: 'anonymous', minZoom: 10, maxZoom: 19, className: 'abroads', opacity: 0.9,
   bounds: BC_BOUNDS, keep: touchesBC, attribution: 'BC oil and gas roads © BC Energy Regulator' });
-const leaseRoads = L.layerGroup([abRoads, bcRoads]);
+const leaseRoads = L.layerGroup([ownRoads, abRoads, bcRoads]);
 // Wells, drawn by each province's own service in one style (layers.js): violet, abandoned small and
 // grey, drilled but not completed (last 12 months) big and green.
 // dpi matches the sharper picture asked for on high-density screens, so the dots stay full size.
@@ -171,7 +222,7 @@ function watchService(layer, key, who, copy = false) {
 {
   watchService(abWellsGov, 'wells', 'Alberta’s energy map (AER)', true); watchService(bcWellsGov, 'wells', 'BC Energy Regulator’s map', true);
   watchService(abFacsGov, 'fac', 'Alberta’s energy map (AER)', true); watchService(bcFacsGov, 'fac', 'BC Energy Regulator’s map', true);
-  watchService(abRoads, 'roads', 'Alberta’s access road map'); watchService(bcRoads, 'roads', 'BC Energy Regulator’s road map');
+  watchService(abRoads, 'roads', 'Alberta’s access road map', true); watchService(bcRoads, 'roads', 'BC Energy Regulator’s road map', true);
   watchService(abGrid, 'grid', 'Alberta’s township grid service'); watchService(bcGrid, 'grid', 'BC Energy Regulator’s grid service');
 }
 map.attributionControl.setPrefix(false);
@@ -1027,9 +1078,9 @@ function poiCard(p) {
 // ---------------------------------------------------------------- Map layers
 const LAYER_INFO = {
   grid: ['Land grid (LSD / NTS)', 'Alberta’s townships, sections and LSDs; in BC, the Peace River Block’s townships, sections and quarters, and the NTS grid (map sheet, block, unit) everywhere else. Shows from zoom 9 in.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
-  roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
-  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
-  fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence)'],
+  roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy'],
+  wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy (AER ST37)'],
+  fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy (AER ST102)'],
   fuel: ['Fuel stops', 'Gas stations and truck stops. UFA, Co-op and cardlocks are the bigger dark dots. Tap one for diesel, DEF, truck access, 24-hour opening and phone, where known.', 'OpenStreetMap'],
   stop: ['Pullouts and rest stops', 'Rest areas, highway service stops, pullouts, brake checks and chain-up areas. BC rest areas show toilets, room for big trucks and season.', 'OpenStreetMap · BC Ministry of Transportation (OGL-BC)'],
   stay: ['Places to stay', 'Hotels, motels, B&Bs, hostels, RV parks and campgrounds. Work camps aren’t on OpenStreetMap, so they don’t show.', 'OpenStreetMap'],
@@ -1481,12 +1532,33 @@ function driveReadout() {
 // ---- 🧭 Place pins for me: follow the typed steps on OpenStreetMap roads (follow.js)
 let autoBusy = false, tick = null;
 const paint = () => new Promise((ok) => setTimeout(ok, 30));   // let a label paint before a long search
+/**
+ * Lease roads for a route search from GoToRig's own copy (server/leaseroads.mjs), kept on the phone like the
+ * others. null when the copy isn't ready (its first fill is still going) or can't be reached: then the
+ * government's own service is asked, as before.
+ */
+async function roadsFromCopy(prov, box, kind) {
+  const p = new URLSearchParams({ p: prov, k: kind, s: box[0].toFixed(3), w: box[1].toFixed(3), n: box[2].toFixed(3), e: box[3].toFixed(3) });
+  const key = new URL(`./__roads/copy1/${p}`, location.href).href;
+  const cache = await globalThis.caches?.open('rigs-roads').catch(() => null);
+  const hit = await cache?.match(key);
+  if (hit) return hit.json();
+  try {
+    const r = await fetch(`api/roads/in?${p}`, { signal: AbortSignal.timeout(30000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j.ready || !Array.isArray(j.items)) return null;
+    const features = copyToFeatures(prov, j.items);
+    await cache?.put(key, new Response(JSON.stringify(features), { headers: { 'content-type': 'application/json' } })).catch(() => {});
+    return features;
+  } catch { return null; }
+}
 /** Where followOnRoads gets its roads on the phone: each one cached on the phone (Cache Storage). */
 function roadSources(start, dest, onBusy) {
   return {
     osm: (box) => fetchRoadsIn(box, start, dest || start, { onBusy }).then((x) => x.osm),
-    ab: (box, kind) => fetchAbRoadsCached(box, { kind }),
-    bc: (box) => fetchBcRoadsCached(box),
+    ab: async (box, kind) => (await roadsFromCopy('ab', box, kind)) || fetchAbRoadsCached(box, { kind }),
+    bc: async (box) => (await roadsFromCopy('bc', box, 'all')) || fetchBcRoadsCached(box),
   };
 }
 function applyPins(s, { pins, endKm }) {

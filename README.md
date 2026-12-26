@@ -114,6 +114,14 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
     after), removal and return after the first fill, and `energy_runs` each refresh. About 715,000 sites, 330 MB.
     **AER data is free for non-commercial use with the AER named; commercial redistribution needs AER's written permission,
     so keep wells and facilities free if Pro or ads are ever turned on, or ask AER first.**
+  - **GoToRig's own copy of the lease roads** (`server/leaseroads.mjs`): Alberta's access and facility roads (about 1.08
+    million lines) and BC's oil and gas roads (about 10,500), kept in Postgres by the ingest service. Alberta's are taken in
+    steps of up to 20 minutes a run (the first copy took about 4 minutes locally, 273 MB; a new copy of an unchanged
+    service takes about a minute and writes nothing), again only when the service's count or newest edit
+    changes (checked daily) or every 6 months; BC's weekly. The map draws them by square (`/api/roads/<cy>/<cx>`) under the
+    governments' pictures, and the directions search reads them (`/api/roads/in`), asking the governments only until the
+    first copy is in. A line's id is a hash of what it is, so the history (`energy_changes`, kind `road`) shows lines added,
+    removed and back. Open Government Licence – Alberta and the BCER Open Data Licence both allow this with attribution.
   - **Fuel stops** (UFA, Co-op and cardlocks marked), **pullouts and rest stops** (with BC's highway rest areas) and **places to
     stay**: OpenStreetMap, refreshed weekly, sent by map square (`server/places.mjs`).
   - Each province's map pictures are only asked for on its side of the border, and nothing loads for a layer that's off.
@@ -162,6 +170,7 @@ public/            static site (no framework, no build step)
   data/dls-townships.json  built by scripts/build-grid.mjs
 server/            GoToRig server (Node + Postgres): static files, /api/*, link previews
   index.mjs  db.mjs  ingest.mjs (4x a day)  suggest.mjs  review.mjs  roads.mjs (road cache for route searches)
+  energy.mjs zipread.mjs (well and facility copy)  leaseroads.mjs (lease road copy)
 scripts/
   build-data.mjs   AER ST49 + ST1, BCER rig list + well layer  →  rigs.json   (~15 s)
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
@@ -172,6 +181,7 @@ test/extras.test.mjs    moved alerts, offline tiles, Alberta road merge (real ro
 test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules, the track in sites and share links, reloads
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
 test/energy.test.mjs    the well and facility copy: AER's spreadsheet zip and shapefile read with no packages, rows to sites, changes over time, squares
+test/leaseroads.test.mjs  the lease road copy: line format, service answers to rows, a fill in steps across runs, history, the thin-list guard
 test/ux.test.mjs        which boxes get a mic, spoken words into a box, what counts as a flick or a tap
 test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
 test/dirsearch.test.mjs finding a site from directions: shorthand, miles, reversed sheets, named roads first, km from the

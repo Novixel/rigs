@@ -8,6 +8,8 @@
 //   GET /api/energy/<well|fac>/<cy>/<cx>   GoToRig's own copy of the wells or facilities in one map square
 //                      (server/energy.mjs; squares in public/energy.js), drawn under the governments' map pictures
 //   GET /api/energy/at?lat=&lon=&r=&w=1&f=1   the stored card data under a tap, for when a government service is down
+//   GET /api/roads/<cy>/<cx>   GoToRig's own copy of the lease roads in one map square (server/leaseroads.mjs), for drawing
+//   GET /api/roads/in?p=ab|bc&k=main|all&s=&w=&n=&e=   the copy's roads in a box, for the directions search
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
 //   GET /api/health    { ok, db, lastRun }; 503 when the data has stopped updating (for an uptime monitor)
 //   GET /api/config    { turnstileSiteKey, corrections, ad, supporter, pro, deals, tip } (ads, Pro, deals and tips are null while off)
@@ -45,6 +47,7 @@ import { DEFAULT_ALIASES } from '../public/aliases.js';
 import { cleanRoadAsk, roadsFor } from './roads.mjs';
 import { energyCell, energyAt } from './energy.mjs';
 import { energyCellOk } from '../public/energy.js';
+import { roadCell, roadsIn, ROUTE_MAX_AREA } from './leaseroads.mjs';
 
 const ROOT = fileURLToPath(new URL('../public/', import.meta.url));
 const PORT = +process.env.PORT || 8080;
@@ -143,7 +146,44 @@ async function energyBody(kind, cy, cx) {
   return body;
 }
 
+// The lease road copy: changes a few times a year, so a square is kept 30 minutes here and 6 hours on phones,
+// once both provinces' first copies are in. Before that (the first ingest after it goes live) a square may be
+// half filled, so nobody keeps it.
+const roadCache = new Map();   // 'cy/cx' -> { at, body }
+let roadsDone = { at: 0, ok: false };
+async function roadsFilled() {
+  if (roadsDone.ok || Date.now() - roadsDone.at < 60_000) return roadsDone.ok;
+  const st = (await kvStore.get('roads:state').catch(() => null)) || {};
+  roadsDone = { at: Date.now(), ok: !!(st.ab?.filled && st.bc?.filled) };
+  return roadsDone.ok;
+}
+async function roadBody(cy, cx, keep) {
+  const k = `${cy}/${cx}`, c = roadCache.get(k);
+  if (keep && c && Date.now() - c.at < 30 * 60_000) return c.body;
+  const body = JSON.stringify({ v: 1, ...(await roadCell(db(), cy, cx)) });
+  if (roadCache.size > 300) roadCache.clear();   // (a busy square is a few hundred KB)
+  if (keep) roadCache.set(k, { at: Date.now(), body });
+  return body;
+}
+
 async function api(req, res, path, url) {
+  const rc = path.match(/^\/api\/roads\/(-?\d{1,4})\/(-?\d{1,4})$/);
+  if (rc) {
+    const cy = +rc[1], cx = +rc[2];
+    if (!energyCellOk(cy, cx)) return json(req, res, 404, { error: 'outside Alberta and BC' });
+    if (!dbReady) return json(req, res, 200, { v: 1, ab: [], bc: [], live: false });
+    try { const keep = await roadsFilled(); return send(req, res, 200, await roadBody(cy, cx, keep), TYPES['.json'], { 'Cache-Control': keep ? 'public, max-age=21600' : 'no-cache' }); }
+    catch (e) { console.error('road cell:', e.message); return json(req, res, 503, { error: 'not available' }); }
+  }
+  if (path === '/api/roads/in') {
+    const q = url?.searchParams || new URLSearchParams(), p = q.get('p'), k = q.get('k') || 'all';
+    const box = ['s', 'w', 'n', 'e'].map((x) => +q.get(x)), [s, w, n, e] = box;
+    if (!['ab', 'bc'].includes(p) || !['main', 'all'].includes(k) || (p === 'bc' && k !== 'all')) return json(req, res, 400, { error: 'p=ab|bc, k=main|all' });
+    if (!box.every(Number.isFinite) || !(n > s && e > w) || s < 48 || n > 61 || w < -140 || e > -109 || (n - s) * (e - w) > ROUTE_MAX_AREA) return json(req, res, 400, { error: 'a box in Alberta or BC, up to 3 square degrees' });
+    if (!dbReady) return json(req, res, 200, { ready: false, items: [] });
+    try { return json(req, res, 200, await roadsIn(db(), kvStore, p, k, box), { 'Cache-Control': 'public, max-age=3600' }); }
+    catch (e) { console.error('roads in:', e.message); return json(req, res, 503, { error: 'not available' }); }
+  }
   const en = path.match(/^\/api\/energy\/(well|fac)\/(-?\d{1,4})\/(-?\d{1,4})$/);
   if (en) {
     const cy = +en[2], cx = +en[3];

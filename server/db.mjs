@@ -191,6 +191,26 @@ create table if not exists energy_runs (            -- each refresh of a source:
   ok          boolean not null,
   counts      jsonb
 );
+-- GoToRig's own copy of the lease roads (server/leaseroads.mjs): Alberta's access roads and BC's oil and gas
+-- roads. Its history (lines added, removed, back) goes in energy_changes and energy_runs with kind 'road'.
+create table if not exists road_lines (
+  prov        text not null check (prov in ('ab', 'bc')),
+  id          text not null,                  -- a hash of the line's type, name, number and shape
+  cls         text not null default '',       -- AB: FEATURE_TYPE (4 one-lane gravel, 5 two-lane gravel…); BC: ROAD_TYPE
+  name        text not null default '',
+  ref         text not null default '',       -- AB highway number; BC road permit number
+  line        text not null,                  -- encoded polyline (public/leaseroads.js)
+  bbox        box not null,                   -- (lon, lat) corners, for finding the lines in a map square
+  first_seen  timestamptz not null default now(),
+  removed_at  timestamptz,
+  primary key (prov, id)
+);
+create index if not exists road_lines_box on road_lines using gist (bbox) where removed_at is null;
+create table if not exists road_seen (               -- the lines a full copy under way has seen so far (emptied when it ends)
+  prov text not null,
+  id   text not null,
+  primary key (prov, id)
+);
 create table if not exists road_cache (             -- OpenStreetMap roads for route searches (server/roads.mjs): public map data, gzipped
   key         text primary key,                     -- sha-256 of the Overpass query
   body        bytea not null,

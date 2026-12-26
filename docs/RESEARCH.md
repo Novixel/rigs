@@ -65,6 +65,20 @@ AER's GeoView map server (`gis.energy.gov.ab.ca`) answered 404 for everything fr
 permission of the AER" (media@aer.ca). GoToRig is free today; if Pro, deals or ads go on, keep wells and facilities free or
 ask AER first. BCER Open Data Licence allows any use with attribution.
 
+### GoToRig's own copy of the lease roads (December 2026)
+
+Following Tristan's "We shouldn't always rely on servers and services we need to ensure we have our own data": the lease
+roads were the biggest map layer still drawn straight from government servers, and the directions search asked them too.
+
+| Data | Service | Rows (Dec 2026) | Notes |
+|---|---|---|---|
+| Alberta access and facility roads | `geospatial.alberta.ca/titan/…/transportation/access_facility_roads/MapServer/0` | 1,076,398 | No bulk download (open.alberta.ca's "Others" link goes to Altalis; GeoDiscover points back to this service). Row numbers run to 4.7 million, so the copy lists them first (`returnIdsOnly`, 8.6 MB) and asks for runs of 2,000 (539 pages, 3 at a time: about 4 minutes for the first copy, 1,076,375 distinct lines, 273 MB in Postgres; a minute for a new copy of an unchanged service). Newest `UPDATE_DATE` 2025-07-02: it changes rarely, so the count, highest row number and newest edit are checked daily and a new copy taken only when they change (or every 6 months). Open Government Licence – Alberta. |
+| BC oil and gas roads | BCER `PASR/PASR_ROAD_SEGMENT_LN/MapServer/0` | 10,271 segments | All "Approved": 5,754 all-weather (LTAW), 2,878 + 1,180 winter (SNIC, ETWA), 438 low-grade (STLG), 21 untyped. Weekly. BCER Open Data Licence. |
+
+Still read live from others (Dec 2026): the land grid pictures (Alberta's ATS service, BCER's GRID_EXT; Alberta's
+townships are also bundled in `public/data/dls-townships.json`, enough to draw the grid ourselves), the green
+drilled-not-completed dots in Alberta (GeoView), and OpenStreetMap's roads for route searches (cached 14 days on our server).
+
 ### Looked at, not used (licence)
 
 - **BC Digital Road Atlas** (`WHSE_BASEMAPPING.DRA_DGTL_ROAD_ATLAS_MPAR_SP`): every road in BC, resource roads included.
