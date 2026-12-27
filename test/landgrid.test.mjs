@@ -1,7 +1,7 @@
 // GoToRig's own copy of the land grid (server/gridcopy.mjs, public/landgrid.js): splitting sections into
 // quarters and LSDs and NTS blocks into units the way the governments' grids do, the big squares, the
 // services' answers -> rows, and a fill with its history (failed runs included), on a stand-in database.
-import { quadSides, quadPoint, quadLines, quadCentre, gridShape, gridCoarseOf, gridCoarseFor, gridCoarseOk, GRID_FINE_ZOOM } from '../public/landgrid.js';
+import { quadSides, quadPoint, quadLines, quadCentre, gridShape, gridCoarseOf, gridCoarseFor, gridCoarseOk, GRID_FINE_ZOOM, ptsBox, tileProjector } from '../public/landgrid.js';
 import { GRID_SOURCES, refreshGrid, gridFilled, simplify } from '../server/gridcopy.mjs';
 import { featureLines, timing } from '../server/copyfill.mjs';
 import { decodeLine } from '../public/leaseroads.js';
@@ -80,6 +80,16 @@ check('rows: road allowance strips aren\'t asked for', GRID_SOURCES['ab-sec'].wh
 check('rows: BC townships, sections and NTS blocks', row('bc-twp', { TOWNSHIP_ID: '084', RANGE_ID: '19', WEST_MERIDIAN_ID: '6' })[0].name === '6-84-19' && row('bc-sec', { TOWNSHIP_ID: '084', RANGE_ID: '19', WEST_MERIDIAN_ID: '6', SECTION_ID: '01' })[0].cls === 'prb-sec'
   && row('bc-nts', { GRID_ID: '094j16b' })[0].name === '094J16B');
 check('rows: a row with its numbers missing is skipped', row('ab-sec', { M: 6, TWP: null, RGE: 6, SEC: 1 }).length === 0 && row('bc-nts', { GRID_ID: 'junk' }).length === 0);
+
+// ---------------------------------------------------------------- drawing on a tile
+{
+  // Web Mercator the textbook way (y = ln tan(45° + lat/2)), to check the app's sums against.
+  const merc = (lat, lon, z) => { const s = 256 * 2 ** z; return [(lon + 180) / 360 * s, (1 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / Math.PI) / 2 * s]; };
+  const [px, py] = merc(55.205, -118.78, 13), tx = Math.floor(px / 256), ty = Math.floor(py / 256), P = tileProjector(13, tx, ty);
+  check('tile: a point lands where Web Mercator puts it, on its own tile', Math.abs(P.x(-118.78) - (px - tx * 256)) < 1e-6 && Math.abs(P.y(55.205) - (py - ty * 256)) < 1e-6 && P.x(-118.78) >= 0 && P.x(-118.78) < 256 && P.y(55.205) >= 0 && P.y(55.205) < 256, JSON.stringify([P.x(-118.78), P.y(55.205)]));
+  check('tile: 90 px of margin is the right number of degrees', Math.abs(P.deg(256) - 360 / 2 ** 13) < 1e-12);
+  check('tile: a box around some points', JSON.stringify(ptsBox(SEC)) === JSON.stringify([55.19983, -118.79478, 55.21427, -118.76941]), JSON.stringify(ptsBox(SEC)));
+}
 
 // ---------------------------------------------------------------- a fill, with a stand-in database
 function fakeDb() {

@@ -181,20 +181,24 @@ async function roadBody(cy, cx, keep) {
 
 // The land grid copy: changes about never, so a square is kept 30 minutes here and a day on phones, once
 // every layer's first copy is in (before that a square may be half filled, so nobody keeps it).
-const gridCache = new Map();   // 'f/cy/cx' or 't/cy/cx' -> { at, body }
+const gridCache = new Map();   // 'f/cy/cx' or 't/cy/cx' -> { at, p: a promise of { body, gz } }
 let gridDone = { at: 0, ok: false };
 async function gridReady() {
   if (gridDone.ok || Date.now() - gridDone.at < 60_000) return gridDone.ok;
   gridDone = { at: Date.now(), ok: await gridFilled(kvStore).catch(() => false) };
   return gridDone.ok;
 }
-async function gridBody(kind, cy, cx, keep) {
+// Kept squares carry their gzip too, and many asking for one square at once share one look-up.
+function gridBody(kind, cy, cx, keep) {
   const k = `${kind}/${cy}/${cx}`, c = gridCache.get(k);
-  if (keep && c && Date.now() - c.at < 30 * 60_000) return c.body;
-  const body = JSON.stringify({ v: 1, ...(await (kind === 't' ? gridCoarse : gridCell)(db(), cy, cx)) });
+  if (keep && c && Date.now() - c.at < 30 * 60_000) return c.p;
+  const p = (kind === 't' ? gridCoarse : gridCell)(db(), cy, cx).then((r) => {
+    const body = JSON.stringify({ v: 1, ...r });
+    return { body, gz: keep && body.length > 1024 ? gzipSync(body, { level: 9 }) : null };
+  });
   if (gridCache.size > 400) gridCache.clear();
-  if (keep) gridCache.set(k, { at: Date.now(), body });
-  return body;
+  if (keep) { gridCache.set(k, { at: Date.now(), p }); p.catch(() => { if (gridCache.get(k)?.p === p) gridCache.delete(k); }); }
+  return p;
 }
 
 async function api(req, res, path, url) {
@@ -203,7 +207,10 @@ async function api(req, res, path, url) {
     const coarse = !!gc[1], cy = +gc[2], cx = +gc[3];
     if (!(coarse ? gridCoarseOk(cy, cx) : energyCellOk(cy, cx))) return json(req, res, 404, { error: 'outside Alberta and BC' });
     if (!dbReady) return json(req, res, 200, { v: 1, items: [], live: false });
-    try { const keep = await gridReady(); return send(req, res, 200, await gridBody(coarse ? 't' : 'f', cy, cx, keep), TYPES['.json'], { 'Cache-Control': keep ? 'public, max-age=86400' : 'no-cache' }); }
+    try {
+      const keep = await gridReady(), { body, gz } = await gridBody(coarse ? 't' : 'f', cy, cx, keep);
+      return send(req, res, 200, body, TYPES['.json'], { 'Cache-Control': keep ? 'public, max-age=86400' : 'no-cache', ...(gz ? { 'X-Gz': gz } : {}) });
+    }
     catch (e) { console.error('grid cell:', e.message); return json(req, res, 503, { error: 'not available' }); }
   }
   const rc = path.match(/^\/api\/roads\/(-?\d{1,4})\/(-?\d{1,4})$/);

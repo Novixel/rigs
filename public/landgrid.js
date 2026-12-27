@@ -26,6 +26,28 @@ export function gridCoarseFor(south, west, north, east, max = 40) {
   return out.length > max ? [] : out;
 }
 
+// ---------------------------------------------------------------- drawing fast
+/** [south, west, north, east] around some [lat, lon] points. */
+export function ptsBox(pts) {
+  let s = 90, n = -90, w = 180, e = -180;
+  for (const [la, lo] of pts) { if (la < s) s = la; if (la > n) n = la; if (lo < w) w = lo; if (lo > e) e = lo; }
+  return [s, w, n, e];
+}
+/**
+ * Lat/lon -> pixels on one map tile, the same Web Mercator sums Leaflet does (EPSG:3857), without making
+ * a point object for every vertex: a tile of a grid square has thousands. ts: tile size in px; tx, ty: the
+ * tile's column and row at zoom z.
+ */
+export function tileProjector(z, tx, ty, ts = 256) {
+  const s = ts * 2 ** z, ox = tx * ts, oy = ty * ts, D = Math.PI / 180, M = 85.0511287798;
+  return {
+    x: (lon) => (lon / 360 + 0.5) * s - ox,
+    y: (lat) => { const t = Math.sin(Math.max(-M, Math.min(M, lat)) * D); return (0.5 - Math.log((1 + t) / (1 - t)) / (4 * Math.PI)) * s - oy; },
+    /** How many degrees of longitude n pixels are (latitude: fewer, so it's a safe margin either way). */
+    deg: (n) => (n * 360) / s,
+  };
+}
+
 // ---------------------------------------------------------------- splitting a four-sided shape
 /**
  * A section's or block's outline ([[lat, lon], …]) -> its four sides, each from one corner to the next in n

@@ -32,7 +32,7 @@ import { micsEverywhere } from './dictate.js';
 import { flickAway, tapOutside } from './flick.js';
 import { energyCellsFor, COPY_SOURCE } from './energy.js';
 import { roadStyle, copyToFeatures, decodeLine } from './leaseroads.js';
-import { ATS_SERVICE, BC_GRID_SERVICE, GRID_FINE_ZOOM, gridCoarseFor, gridShape } from './landgrid.js';
+import { ATS_SERVICE, BC_GRID_SERVICE, GRID_FINE_ZOOM, gridCoarseFor, gridShape, ptsBox, tileProjector } from './landgrid.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -91,24 +91,40 @@ const gridSquares = new Map();   // 'cy/cx' (small squares) or 't/cy/cx' (big on
 function gridSquare(key) {
   const have = gridSquares.get(key);
   if (have) return have;
-  const p = fetch(`api/grid/${key}`, { signal: AbortSignal.timeout(25000) }).then((r) => (r.ok ? r.json() : {}))
-    .then((j) => { const items = Array.isArray(j.items) ? j.items : []; if (gridSquares.size > 300) gridSquares.clear(); gridSquares.set(key, items); return items; })
-    .catch(() => { gridSquares.delete(key); return []; });
+  // A square outside the copy (404) is empty for good; one that didn't come (server busy, no signal, the
+  // copy not in yet) is empty for a minute, then asked again, so a hiccup doesn't leave a hole all visit.
+  const later = () => { const none = []; gridSquares.set(key, none); setTimeout(() => { if (gridSquares.get(key) === none) gridSquares.delete(key); }, 60_000); return none; };
+  const p = fetch(`api/grid/${key}`, { signal: AbortSignal.timeout(25000) })
+    .then((r) => (r.ok ? r.json() : r.status === 404 ? { items: [] } : null))
+    .then((j) => {
+      if (!j || j.live === false) return later();
+      // Each shape as { cls, name, line, b: its box }: a tile skips the ones nowhere near it before any work.
+      const items = (Array.isArray(j.items) ? j.items : []).filter((it) => Array.isArray(it) && typeof it[2] === 'string')
+        .map(([cls, name, line]) => ({ cls, name, line, b: ptsBox(decodeLine(line)) }));
+      if (gridSquares.size > 150) { gridSquares.clear(); shapeWeight = 0; }   // a view needs at most 24
+      gridSquares.set(key, items);
+      return items;
+    })
+    .catch(later);
   gridSquares.set(key, p);
   return p;
 }
 const gridDown = { ab: false, bc: false };   // a province's grid service not answering: draw our labels there
-const shapeCache = new Map();   // 'z|cls|name|line' -> what to draw, with each line's box
-function gridShapeAt(cls, name, line, z) {
-  const k = `${z}|${cls}|${name}|${line}`;
-  let v = shapeCache.get(k);
-  if (v) return v;
-  const d = gridShape(cls, name, linePts(line), z);
-  for (const l of d.lines) { let s = 90, n = -90, w = 180, e = -180; for (const [la, lo] of l.pts) { if (la < s) s = la; if (la > n) n = la; if (lo < w) w = lo; if (lo > e) e = lo; } l.b = [s, w, n, e]; }
-  v = { ...d, prov: cls === 'twp' || cls === 'sec' ? 'ab' : 'bc' };
-  if (shapeCache.size > 30000) shapeCache.clear();
-  shapeCache.set(k, v);
-  return v;
+// What to draw for a shape at a zoom (with each line's box), kept on the shape itself, so it goes when its
+// square does; past about 150,000 lines and labels in all, every square's are let go and made again as needed.
+let shapeWeight = 0;
+function gridShapeAt(it, z) {
+  const have = it.z?.[z];
+  if (have) return have;
+  const d = gridShape(it.cls, it.name, decodeLine(it.line), z);
+  for (const l of d.lines) l.b = ptsBox(l.pts);
+  shapeWeight += d.lines.length + d.labels.length;
+  if (shapeWeight > 150_000) {
+    for (const items of gridSquares.values()) if (Array.isArray(items)) for (const x of items) x.z = null;
+    shapeWeight = d.lines.length + d.labels.length;
+  }
+  (it.z ||= {})[z] = { ...d, prov: it.cls === 'twp' || it.cls === 'sec' ? 'ab' : 'bc' };
+  return it.z[z];
 }
 const GridCopy = L.GridLayer.extend({
   createTile(c, done) {
@@ -119,34 +135,41 @@ const GridCopy = L.GridLayer.extend({
     const keys = c.z >= GRID_FINE_ZOOM ? energyCellsFor(S, W, N, E) : gridCoarseFor(S, W, N, E).map((k) => 't/' + k);
     Promise.all(keys.map(gridSquare)).then((lists) => {
       if (!this._map) return done(null, tile);
-      const g = tile.getContext('2d'), origin = c.scaleBy(size);
+      const g = tile.getContext('2d'), P = tileProjector(c.z, c.x, c.y, size.x);
       g.scale(dpr, dpr); g.lineCap = 'butt'; g.lineJoin = 'miter';
-      const at = (p) => this._map.project(p, c.z).subtract(origin);
+      // A label is drawn by every tile it's within 90 px of (so one across a tile edge is whole on both).
+      const m = gridDown.ab || gridDown.bc ? Math.max(pad, P.deg(90)) : pad;
       const seen = new Set(), shapes = [];
-      for (const items of lists) for (const [cls, name, line] of items) {
-        if (seen.has(line)) continue;   // a shape on two squares comes in both
-        seen.add(line);
-        shapes.push(gridShapeAt(cls, name, line, c.z));
+      for (const items of lists) for (const it of items) {
+        const b = it.b;
+        if (b[0] > N + m || b[2] < S - m || b[1] > E + m || b[3] < W - m) continue;   // nowhere near this tile
+        if (seen.has(it.line)) continue;   // a shape on two squares comes in both
+        seen.add(it.line);
+        shapes.push(gridShapeAt(it, c.z));
       }
       for (const sh of shapes) for (const l of sh.lines) {
-        if (l.b[0] > N || l.b[2] < S || l.b[1] > E || l.b[3] < W) continue;   // nowhere near this tile
+        if (l.b[0] > N || l.b[2] < S || l.b[1] > E || l.b[3] < W) continue;
+        const pts = l.pts;
+        if (pts.length < 2) continue;
         g.beginPath();
-        l.pts.forEach((p, i) => { const q = at(p); i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y); });
+        g.moveTo(P.x(pts[0][1]), P.y(pts[0][0]));
+        for (let i = 1; i < pts.length; i++) g.lineTo(P.x(pts[i][1]), P.y(pts[i][0]));
         g.strokeStyle = l.c; g.lineWidth = l.w; g.stroke();
       }
-      // Labels: each tile draws the ones near it, so one crossing a tile edge is drawn whole across both.
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
       for (const sh of shapes) {
         if (!gridDown[sh.prov]) continue;
         for (const l of sh.labels) {
-          const q = at(l.at);
-          if (q.x < -90 || q.y < -40 || q.x > size.x + 90 || q.y > size.y + 40) continue;
+          const x = P.x(l.at[1]);
+          if (x < -90 || x > size.x + 90) continue;
+          const y0 = P.y(l.at[0]);
+          if (y0 < -40 || y0 > size.y + 40) continue;
           g.font = l.f;
           const rows = l.t.split('\n'), h = parseInt(l.f.replace(/^bold /, ''), 10) * 1.15;
           rows.forEach((t, i) => {
-            const y = q.y + (i - (rows.length - 1) / 2) * h;
-            g.lineWidth = 3.5; g.strokeStyle = '#fff'; g.strokeText(t, q.x, y);
-            g.fillStyle = '#000'; g.fillText(t, q.x, y);
+            const y = y0 + (i - (rows.length - 1) / 2) * h;
+            g.lineWidth = 3.5; g.strokeStyle = '#fff'; g.strokeText(t, x, y);
+            g.fillStyle = '#000'; g.fillText(t, x, y);
           });
         }
       }
