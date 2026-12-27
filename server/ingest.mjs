@@ -38,9 +38,10 @@ export async function runIngest({ days = 60 } = {}) {
     log(`saved ${data.rigs.length} rigs (run ${runId})`);
     // Fuel and places to stay (map layers): weekly, and never a reason for the rig update to fail.
     try { await refreshPlaces(kvStore, { log }); } catch (e) { log('places not refreshed: ' + e.message); }
-    try { await refreshNewWells(kvStore, { log }); } catch (e) { log('drilled-not-completed wells not refreshed: ' + e.message); }
     // GoToRig's own copy of the wells and facilities (BC daily, Alberta's monthly files when they change).
     try { await refreshEnergy(p, kvStore, { log }); } catch (e) { log('well and facility copy not refreshed: ' + e.message); }
+    // Drilled, not completed (after the copy: Alberta's list falls back on the ST37 file that step reads).
+    try { await refreshNewWells(kvStore, { log }); } catch (e) { log('drilled-not-completed wells not refreshed: ' + e.message); }
     // And of the lease roads (Alberta's 1 million lines are taken in steps of up to 20 minutes a run).
     try { await refreshLeaseRoads(p, kvStore, { log }); } catch (e) { log('lease road copy not refreshed: ' + e.message); }
     // And of the land grid (weekly check; taken again only when a layer changes).
