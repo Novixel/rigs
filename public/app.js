@@ -361,8 +361,11 @@ const POI_LAYERS = ['stay', 'stop', 'fuel'];   // drawn in this order (fuel on t
 const poiRenderer = L.canvas({ padding: 0.2, tolerance: 10 });   // a bigger target than the dot, for thumbs
 const poiLayer = L.layerGroup().addTo(map);
 const poiCells = { fuel: new Map(), stop: new Map(), stay: new Map(), new: new Map() };   // "lat/lon" -> rows | Promise
-function setLayer(k, on, { tell = false } = {}) {
-  if (k === 'roads' && on && locked('roads')) { toast('Lease roads are part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
+// At start-up (boot) the Pro check is skipped: it isn't defined yet further down this file (calling it
+// stopped the whole app for anyone who'd left Lease roads on), and the server's settings aren't in yet
+// anyway. Once they are, roads are switched off there if they're locked (see api/config below).
+function setLayer(k, on, { tell = false, boot = false } = {}) {
+  if (k === 'roads' && on && !boot && locked('roads')) { toast('Lease roads are part of GoToRig Pro.', 3500); return go({ type: 'pro' }); }
   if (layersOn[k] !== on) markDirty();
   layersOn[k] = on;
   saveLayers(localStorage, layersOn);
@@ -425,7 +428,7 @@ function drawPois() {
   }, 120);
 }
 map.on('moveend', () => { if (layersOn.wells || POI_LAYERS.some((k) => layersOn[k])) drawPois(); });
-for (const k of LAYERS) if (layersOn[k]) setLayer(k, true);
+for (const k of LAYERS) if (layersOn[k]) setLayer(k, true, { boot: true });
 function openPoi(layer, row) {
   const p = describePoi(layer, row);
   go({ ...placeAt(p.lat, p.lon), poi: { layer, ...p } });
