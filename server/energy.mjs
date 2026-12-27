@@ -21,10 +21,12 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
 import { zipEntries, entryBuffer, entryTextStream, findEntry, bufferReader, fileReader } from './zipread.mjs';
-import { BC_WELLS, BC_FAC, parseWells, parseFacilities } from '../public/layers.js';
+import { BC_WELLS, BC_FAC, parseWells, parseFacilities, lastMonths } from '../public/layers.js';
 import { energyBounds, energyCellOf } from '../public/energy.js';
 
 export const ST37_URL = 'https://static.aer.ca/prd/documents/sts/st37/ST_37_Excel.zip';
+/** kv key of the drilled-not-completed wells taken from ST37 (server/newwells.mjs reads it). */
+export const ST37_NEW_KEY = 'newwells:ab-st37';
 export const ST102_URL = 'https://www.aer.ca/data/codes/ST102-SHP.zip';
 const UA = { 'user-agent': 'GoToRig/1 (https://gotorig.ca; keeps a copy of the well and facility lists for its map)' };
 const DAY = 864e5;
@@ -133,6 +135,29 @@ export function abWellFromSt37(o) {
     location: String(o.Licence_Surface_Location_Label || '').trim(),
   } };
 }
+/** An Excel day number (ST37's production-strings sheet keeps dates so) → 'YYYY-MM-DD', or ''. */
+export const excelDay = (n) => { const d = Number(n); return Number.isFinite(d) && d > 0 ? new Date(Date.UTC(1899, 11, 30) + Math.floor(d) * 864e5).toISOString().slice(0, 10) : ''; };
+const trimmed = (v) => String(v ?? '').trim();
+/**
+ * Drilled, not completed, from ST37's production strings: wells whose strings are all "DRILLED AND
+ * CASED" (none flowing, pumping, abandoned…), finished drilling on or after since ('YYYY-MM-DD'), not
+ * domestic water wells. Fed one row at a time; wells() gives licence -> final drill date.
+ */
+export function drilledCasedPicker(since) {
+  const lic = new Map();   // licence -> { date, ok }
+  return {
+    add(o) {
+      const date = excelDay(o.Final_Drill_Date), id = trimmed(o.Well_Licence_Number);
+      if (!id || !date || date < since || /^domestic/i.test(trimmed(o.Licensee))) return;
+      const mode = trimmed(o.Status_Mode).toUpperCase(), have = lic.get(id) || { date, ok: true, dc: false };
+      if (mode === 'DRILLED AND CASED') have.dc = true;
+      else if (mode && mode !== 'NOT APPLICABLE') have.ok = false;
+      if (date > have.date) have.date = date;
+      lic.set(id, have);
+    },
+    wells: () => new Map([...lic].filter(([, v]) => v.ok && v.dc).map(([k, v]) => [k, v.date])),
+  };
+}
 /** One ST102 shapefile row + point → a site, or null. */
 export function abFacFromSt102(row, pt) {
   if (!pt || row._deleted) return null;
@@ -170,27 +195,43 @@ export async function fileVersion(url, fetchImpl = fetch) {
   return `${r.headers.get('last-modified') || ''}|${r.headers.get('content-length') || ''}`;
 }
 
-/** Alberta wells from the ST37 spreadsheet zip on disk. */
-export async function readSt37(zipFile) {
+/** One spreadsheet (an .xlsx inside the ST37 zip) → its rows as objects, one at a time. */
+async function* xlsxRows(outer, entry) {
+  const inner = bufferReader(await entryBuffer(outer, entry));
+  const entries = await zipEntries(inner);
+  const ss = findEntry(entries, 'xl/sharedStrings.xml'), sheet = findEntry(entries, /^xl\/worksheets\/sheet1\.xml$/);
+  if (!sheet) throw new Error(`ST37: no sheet in ${entry.name}`);
+  const strings = ss ? sharedStrings((await entryBuffer(inner, ss)).toString('utf8')) : [];
+  yield* sheetRows(await entryTextStream(inner, sheet), strings);
+}
+/**
+ * Alberta wells from the ST37 spreadsheet zip on disk. With newSince ('YYYY-MM-DD'), also the wells
+ * drilled and cased since then and not completed (from the production-strings sheet), placed at their
+ * surface holes: newWells [[lat, lon, final drill date]], or null if that sheet isn't in the zip.
+ */
+export async function readSt37(zipFile, { newSince = '' } = {}) {
   const fh = await open(zipFile);
   try {
-    const outer = await fileReader(fh);
-    const sh = findEntry(await zipEntries(outer), /ST37_SH\.xlsx$/i);
+    const outer = await fileReader(fh), all = await zipEntries(outer);
+    const sh = findEntry(all, /ST37_SH\.xlsx$/i), ps = newSince ? findEntry(all, /Production_Strings\.xlsx$/i) : null;
     if (!sh) throw new Error('ST37: no surface-hole sheet (ST37_SH.xlsx) in the zip');
-    const inner = bufferReader(await entryBuffer(outer, sh));
-    const entries = await zipEntries(inner);
-    const ss = findEntry(entries, 'xl/sharedStrings.xml'), sheet = findEntry(entries, /^xl\/worksheets\/sheet1\.xml$/);
-    if (!sheet) throw new Error('ST37: no sheet in the spreadsheet');
-    const strings = ss ? sharedStrings((await entryBuffer(inner, ss)).toString('utf8')) : [];
-    const out = [];
+    let waiting = null;
+    if (ps) {
+      const pick = drilledCasedPicker(newSince);
+      for await (const o of xlsxRows(outer, ps)) pick.add(o);
+      waiting = pick.wells();
+    }
+    const out = [], newWells = waiting ? [] : null;
     let rows = 0;
-    for await (const o of sheetRows(await entryTextStream(inner, sheet), strings)) {
+    for await (const o of xlsxRows(outer, sh)) {
       rows++;
       const s = abWellFromSt37(o);
-      if (s) out.push(s);
+      if (!s) continue;
+      out.push(s);
+      if (waiting?.has(s.id)) newWells.push([s.lat, s.lon, waiting.get(s.id)]);
     }
     if (rows && !out.length) throw new Error('ST37: no rows with a position; has the layout changed?');
-    return { sites: out, rows };
+    return { sites: out, rows, newWells };
   } finally { await fh.close(); }
 }
 /** Alberta facilities from the ST102 shapefile zip (in memory: 14 MB). */
@@ -346,16 +387,23 @@ export async function refreshEnergy(pool, store, { log = () => {}, now = Date.no
       await done('st102', version);
     } catch (e) { await failed('st102', e); }
   }
-  if (due('st37')) {
+  // The same file gives the drilled-not-completed wells (server/newwells.mjs), kept as their own list: read
+  // again when the file is new, or that list isn't there yet (the copy may be older than it).
+  const newKept = await store.get(ST37_NEW_KEY).catch(() => null);
+  if (due('st37') || !newKept) {
     let dir = null;
     try {
       const version = await fileVersion(ST37_URL, fetchImpl);
-      if (version !== state.st37?.version || force) {
+      if (version !== state.st37?.version || force || newKept?.version !== version) {
         dir = await mkdtemp(join(tmpdir(), 'gotorig-st37-'));
         const file = join(dir, 'st37.zip');
         await download(ST37_URL, file, fetchImpl);
-        const { sites } = await readSt37(file);
-        await syncSites(pool, { kind: 'well', prov: 'ab', source: 'aer-st37', version }, sites, { log });
+        const newSince = `${lastMonths(new Date(now)).at(-1)}-01`;
+        const { sites, newWells } = await readSt37(file, { newSince });
+        if (version !== state.st37?.version || force) await syncSites(pool, { kind: 'well', prov: 'ab', source: 'aer-st37', version }, sites, { log });
+        // Kept even when the file has no production strings (items empty), so it isn't taken again every run.
+        await store.set(ST37_NEW_KEY, { version, since: newSince, at: new Date(now).toISOString(), items: newWells || [] });
+        log(newWells ? `aer-st37: ${newWells.length} wells drilled and cased since ${newSince}, not completed` : 'aer-st37: no production-strings sheet, so no drilled-not-completed list');
       } else log('aer-st37: same file as last time');
       await done('st37', version);
     } catch (e) { await failed('st37', e); } finally { if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {}); }

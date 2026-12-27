@@ -16,6 +16,7 @@ import {
 } from '../public/layers.js';
 import { inBC, bcQueryUrl, bcToWays } from '../public/bcroads.js';
 import { abNewWellsUrl, bcNewWellsUrl, compactNewWells, refreshNewWells } from '../server/newwells.mjs';
+import { ST37_NEW_KEY, drilledCasedPicker, excelDay } from '../server/energy.mjs';
 
 let failed = 0;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail && !ok ? '  ' + detail : ''}`); if (!ok) failed++; };
@@ -362,9 +363,34 @@ check('review: approved nicknames become aliases (crew, lower confidence)', (() 
   const bcF = Array.from({ length: 30 }, (_, i) => ({ attributes: { LAST_RIG_RELS_DATE: Date.parse('2026-05-01') }, geometry: { x: -121, y: 56 + i / 100 } }));
   const n1 = await refreshNewWells(kvs, { fetchImpl: answer(abF, bcF), now: Date.parse('2026-12-20') });
   const n2 = await refreshNewWells(kvs, { fetchImpl: answer(abF, bcF), now: Date.parse('2026-12-20T10:00:00Z') });
-  let thin = false;
-  try { await refreshNewWells(kvs, { fetchImpl: answer(abF, bcF.slice(0, 5)), force: true }); } catch { thin = true; }
-  check('new wells: daily refresh, skipped when fresh, a thin answer from one province keeps the old list', n1.ab === 40 && n1.bc === 30 && n2.skipped && thin && kv.get('places:new').items.length === 70);
+  const n3 = await refreshNewWells(kvs, { fetchImpl: answer(abF.slice(0, 39), bcF.slice(0, 5)), force: true });
+  check('new wells: daily refresh, skipped when fresh; a thin answer from one province keeps its old dots, the other still updates',
+    n1.ab === 40 && n1.bc === 30 && n2.skipped && n3.ab === 39 && n3.bc === 30 && kv.get('places:new').items.length === 69, JSON.stringify(n3));
+  // GeoView gone (Dec 2026, whole server 404): Alberta from the AER's ST37 list; BC on its own.
+  const gone = (bc) => async (url) => (/COMP_PT/.test(url) ? { ok: true, json: async () => ({ features: bc }) } : { ok: false, status: 404 });
+  kv.set(ST37_NEW_KEY, { version: 'v1', since: '2026-01-01', items: [...Array.from({ length: 38 }, (_, i) => [55 + i / 100, -118.5, '2026-06-01']), [55.9, -118.5, '2025-11-30']] });
+  const n4 = await refreshNewWells(kvs, { fetchImpl: gone(bcF), force: true, now: Date.parse('2026-12-27') });
+  const l4 = kv.get('places:new');
+  check('new wells: GeoView 404 → Alberta from ST37 (older than 12 months left out), AER named, BC still fresh',
+    n4.abFrom === 'st37' && n4.ab === 38 && n4.bc === 30 && /Alberta Energy Regulator \(ST37/.test(l4.source) && /BCER/.test(l4.source) && l4.items.every((r) => r[1] < 0), JSON.stringify([n4, l4.source]));
+  kv.delete(ST37_NEW_KEY);
+  const n5 = await refreshNewWells(kvs, { fetchImpl: gone(bcF.slice(0, 29)), force: true, now: Date.parse('2026-12-28') });
+  const l5 = kv.get('places:new');
+  check('new wells: GeoView gone and no ST37 list → Alberta keeps its old dots (pads and dates as they were), BC updates',
+    n5.ab === 38 && n5.bc === 29 && l5.abFrom === 'st37' && JSON.stringify(l5.items.filter((r) => r[2] === 'ab')) === JSON.stringify(l4.items.filter((r) => r[2] === 'ab')), JSON.stringify(n5));
+  let both = '';
+  try { await refreshNewWells(kvs, { fetchImpl: async () => ({ ok: false, status: 503 }), force: true }); } catch (e) { both = e.message; }
+  check('new wells: both provinces down → nothing saved, says why', /Alberta kept its old dots \(said 404|said 503/.test(both) && /BC kept its old dots/.test(both) && kv.get('places:new').items.length === l5.items.length, both);
+  // ST37's production strings: which wells are drilled and cased, not completed (dates are Excel day numbers).
+  check('st37: Excel day numbers to dates', excelDay(28357) === '1977-08-20' && excelDay(46000) === '2025-12-09' && excelDay('') === '');
+  const pk = drilledCasedPicker('2026-01-01'), day = (iso) => String((Date.parse(iso) - Date.UTC(1899, 11, 30)) / 864e5);
+  const row = (lic, mode, date, licensee = 'Some Energy Ltd.') => ({ Well_Licence_Number: ' ' + lic, Status_Mode: mode + '   ', Final_Drill_Date: day(date), Licensee: licensee });
+  [row('0500001', 'DRILLED AND CASED', '2026-04-11'), row('0500001', 'Not Applicable', '2026-04-11'),   // waiting: in
+    row('0500002', 'DRILLED AND CASED', '2026-05-01'), row('0500002', 'FLOWING', '2026-05-01'),        // one string producing: out
+    row('0500003', 'DRILLED AND CASED', '2025-10-01'),                                                  // drilled too long ago: out
+    row('0500004', 'DRILLED AND CASED', '2026-06-01', 'Domestic Water Well'),                           // domestic: out
+    row('0500005', 'PUMPING', '2026-07-01')].forEach((o) => pk.add(o));                                 // completed: out
+  check('st37: drilled and cased this year, every string waiting, not domestic', JSON.stringify([...pk.wells()]) === JSON.stringify([['0500001', '2026-04-11']]), JSON.stringify([...pk.wells()]));
   const ab = parseWells('ab', { features: [
     { attributes: { FMT_UWI: 'A', WELLTYPE: 'Drilled and Cased', WELL_STATUS: 'Drilled and Cased', FINAL_DRILL_DATE: '2026-04-11' }, geometry: { x: -110.48, y: 54.61 } },
     { attributes: { FMT_UWI: 'B', WELLTYPE: 'Drilled and Cased', FINAL_DRILL_DATE: '2019-04-11' }, geometry: { x: -110.48, y: 54.61 } },

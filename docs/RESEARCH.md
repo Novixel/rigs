@@ -75,7 +75,15 @@ roads were the biggest map layer still drawn straight from government servers, a
 | Alberta access and facility roads | `geospatial.alberta.ca/titan/…/transportation/access_facility_roads/MapServer/0` | 1,076,398 | No bulk download (open.alberta.ca's "Others" link goes to Altalis; GeoDiscover points back to this service). Row numbers run to 4.7 million, so the copy lists them first (`returnIdsOnly`, 8.6 MB) and asks for runs of 2,000 (539 pages, 3 at a time: about 4 minutes for the first copy, 1,076,375 distinct lines, 273 MB in Postgres; a minute for a new copy of an unchanged service). Newest `UPDATE_DATE` 2025-07-02: it changes rarely, so the count, highest row number and newest edit are checked daily and a new copy taken only when they change (or every 6 months). Open Government Licence – Alberta. |
 | BC oil and gas roads | BCER `PASR/PASR_ROAD_SEGMENT_LN/MapServer/0` | 10,271 segments | All "Approved": 5,754 all-weather (LTAW), 2,878 + 1,180 winter (SNIC, ETWA), 438 low-grade (STLG), 21 untyped. Weekly. BCER Open Data Licence. |
 
-Still read live from others (Dec 2026): the green drilled-not-completed dots in Alberta (GeoView), and OpenStreetMap's
+The green drilled-not-completed dots in Alberta come from GeoView when it answers, else from the same ST37 zip:
+sheet `ST37_ Production_Strings.xlsx` (661,376 strings) has `Status_Mode` ("DRILLED AND CASED" on 16,139) and
+`Final_Drill_Date` (an Excel day number), with the licence number to find the surface hole in `ST37_SH.xlsx`. A well counts
+when every string is drilled and cased (or "Not Applicable"), drilled in the last 12 months, not a domestic water well:
+1,026 wells on 721 pads in the Dec 3, 2026 file (GeoView's daily list had 1,302 wells on 915 pads earlier in December: the
+file is a month behind, and a well with one string already producing is left out). Read with the wells copy (28 s instead
+of 8), kept in kv `newwells:ab-st37`. GeoView's daily list had stopped refreshing by Dec 22 (404).
+
+Still read live from others (Dec 2026): OpenStreetMap's
 roads for route searches (cached 14 days on our server). The grid pictures still load on top of GoToRig's grid copy (below).
 
 ### GoToRig's own copy of the land grid (December 2026)

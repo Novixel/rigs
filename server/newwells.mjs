@@ -4,15 +4,20 @@
 // provinces' map pictures to pick these out makes Alberta's pictures 3-4 times slower to draw.
 //
 // Alberta: GeoView well layer, type "Drilled and Cased", drilled in the last 12 months (Government of
-// Alberta). BC: the regulator's well life-cycle service, rig released in the last 12 months with no
-// completion on record (BC Energy Regulator, BCER Open Data Licence).
+// Alberta). When GeoView doesn't answer (all of it went missing in December 2026), the same wells from
+// the AER's monthly ST37 list instead: strings all "drilled and cased", drilled in the last 12 months
+// (Alberta Energy Regulator; taken by the wells copy step, server/energy.mjs). BC: the regulator's well
+// life-cycle service, rig released in the last 12 months with no completion on record (BC Energy
+// Regulator, BCER Open Data Licence). Each province on its own: one not answering keeps its old dots.
 //
 // Row: [lat, lon, prov ('ab' | 'bc'), wells at this spot (one pad), latest drill / rig release date]
 
 import { lastMonths, AB_WELLS, BC_WELL_LIFE } from '../public/layers.js';
+import { ST37_NEW_KEY } from './energy.mjs';
 
 export const NEW_MAX_AGE = 20 * 3600e3;   // daily (ingest runs four times a day)
 export const NEW_ATTRIBUTION = 'Government of Alberta (GeoView); BC Energy Regulator (BCER Open Data Licence)';
+const AB_FROM = { geoview: 'Government of Alberta (GeoView)', st37: 'Alberta Energy Regulator (ST37, monthly)', kept: 'Government of Alberta (GeoView)' };
 const UA = { 'user-agent': 'GoToRig/1 (https://gotorig.ca; daily drilled-not-completed list)' };
 
 /** Alberta's query (LIKE only, as the drawing filters; Domestic water wells left out). */
@@ -39,7 +44,7 @@ const round = (x) => Math.round(x * 1e4) / 1e4;
 const day = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '');
 
 /** Both answers → one row per surface spot (a pad of 6 wells is one dot), sorted. */
-export function compactNewWells(abFeatures, bcFeatures, generated = new Date().toISOString()) {
+export function compactNewWells(abFeatures, bcFeatures, generated = new Date().toISOString(), source = NEW_ATTRIBUTION) {
   const spots = new Map();
   const add = (lat, lon, prov, date) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < 48 || lat > 61) return;
@@ -53,8 +58,15 @@ export function compactNewWells(abFeatures, bcFeatures, generated = new Date().t
   }
   for (const f of bcFeatures || []) add(f.geometry?.y, f.geometry?.x, 'bc', day(f.attributes?.LAST_RIG_RELS_DATE));
   const items = [...spots.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  return { v: 1, generated, source: NEW_ATTRIBUTION, items };
+  return { v: 1, generated, source, items };
 }
+/** The ST37 list ([[lat, lon, date]], west longitudes) as GeoView-like features, for compactNewWells. */
+export const st37Features = (items) => (items || []).map(([lat, lon, date]) => ({ attributes: { SURFACE_LATITUDE: lat, SURFACE_LONGITUDE: lon, FINAL_DRILL_DATE: date } }));
+/** Rows already made (a province's old dots) back as features, so a province that didn't answer keeps them. */
+const keptFeatures = (items, prov) => (items || []).filter((r) => r[2] === prov).flatMap(([lat, lon, , n, date]) =>
+  Array.from({ length: n || 1 }, () => (prov === 'ab'
+    ? { attributes: { SURFACE_LATITUDE: lat, SURFACE_LONGITUDE: lon, FINAL_DRILL_DATE: date } }
+    : { attributes: { LAST_RIG_RELS_DATE: Date.parse(date) }, geometry: { x: lon, y: lat } })));
 
 async function pages(urlFor, fetchImpl) {
   const out = [];
@@ -69,22 +81,45 @@ async function pages(urlFor, fetchImpl) {
   return out;
 }
 
-/** Ask both provinces. Never called from phones. */
-export async function fetchNewWells({ fetchImpl = fetch, now = new Date() } = {}) {
-  const [ab, bc] = await Promise.all([pages((o) => abNewWellsUrl(now, o), fetchImpl), pages((o) => bcNewWellsUrl(now, o), fetchImpl)]);
-  return compactNewWells(ab, bc, now.toISOString());
+/**
+ * Ask both provinces, each on its own. Never called from phones. Alberta: GeoView, else the ST37 list
+ * (st37: { items, since } from the kv table), else null; BC: its service, else null.
+ */
+export async function fetchNewWells({ fetchImpl = fetch, now = new Date(), st37 = null } = {}) {
+  const [ab, bc] = await Promise.allSettled([pages((o) => abNewWellsUrl(now, o), fetchImpl), pages((o) => bcNewWellsUrl(now, o), fetchImpl)]);
+  const recent = `${lastMonths(now).at(-1)}-01`;
+  const st = st37?.items?.length ? st37Features(st37.items.filter((r) => r[2] >= recent)) : null;
+  return {
+    ab: ab.status === 'fulfilled' ? { from: 'geoview', features: ab.value } : st ? { from: 'st37', features: st, why: ab.reason?.message } : { from: null, why: ab.reason?.message },
+    bc: bc.status === 'fulfilled' ? { features: bc.value } : { why: bc.reason?.message },
+  };
 }
 
-/** Daily refresh into the kv table (key places:new). Keeps the old list if either province fails or answers thin. */
+/**
+ * Daily refresh into the kv table (key places:new). A province that doesn't answer, or answers thin (under
+ * half its old dots), keeps its old dots; the list is saved if either province has news.
+ */
 export async function refreshNewWells(store, { now = Date.now(), force = false, log = () => {}, fetchImpl } = {}) {
   const have = await store.get('places:new');
   if (!force && have?.generated && now - new Date(have.generated).getTime() < NEW_MAX_AGE) return { skipped: true };
-  const list = await fetchNewWells({ fetchImpl, now: new Date(now) });
+  const got = await fetchNewWells({ fetchImpl, now: new Date(now), st37: await store.get(ST37_NEW_KEY).catch(() => null) });
   const count = (l, prov) => (l?.items || []).filter((r) => r[2] === prov).length;
+  const spots = (features, prov) => count(compactNewWells(prov === 'ab' ? features : [], prov === 'bc' ? features : []), prov);
+  const fresh = {}, notes = [];
   for (const prov of ['ab', 'bc']) {
-    if (count(have, prov) >= 20 && count(list, prov) < count(have, prov) * 0.5) throw new Error(`new wells: only ${count(list, prov)} ${prov} spots (had ${count(have, prov)}); kept the old list`);
+    const g = got[prov], name = prov === 'ab' ? 'Alberta' : 'BC';
+    if (!g.features) { notes.push(`${name} kept its old dots (${g.why || 'no answer'})`); continue; }
+    const n = spots(g.features, prov);
+    if (count(have, prov) >= 20 && n < count(have, prov) * 0.5) { notes.push(`${name} kept its old dots (only ${n} spots, had ${count(have, prov)})`); continue; }
+    fresh[prov] = g;
+    if (g.from === 'st37') notes.push(`Alberta from the AER's ST37 list (GeoView: ${g.why || 'no answer'})`);
   }
+  if (!fresh.ab && !fresh.bc) throw new Error(`new wells: ${notes.join('; ')}`);
+  const abFrom = fresh.ab ? fresh.ab.from : have?.abFrom || 'kept';
+  const list = compactNewWells(fresh.ab?.features || keptFeatures(have?.items, 'ab'), fresh.bc?.features || keptFeatures(have?.items, 'bc'),
+    new Date(now).toISOString(), `${AB_FROM[abFrom]}; BC Energy Regulator (BCER Open Data Licence)`);
+  list.abFrom = abFrom;
   await store.set('places:new', list);
-  log(`new wells: ${count(list, 'ab')} Alberta and ${count(list, 'bc')} BC spots drilled, not completed`);
-  return { ab: count(list, 'ab'), bc: count(list, 'bc') };
+  log(`new wells: ${count(list, 'ab')} Alberta and ${count(list, 'bc')} BC spots drilled, not completed${notes.length ? ' · ' + notes.join('; ') : ''}`);
+  return { ab: count(list, 'ab'), bc: count(list, 'bc'), abFrom };
 }

@@ -102,7 +102,8 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
     winter roads) and keeps the better result. Roads OSM already has are skipped, but their Alberta names are kept
     (`public/abroads.js`, `public/bcroads.js`).
   - **Wells** (Alberta GeoView, BCER), with big green dots on wells drilled in the last 12 months with no completion on
-    record (a daily list on GoToRig's server, `server/newwells.mjs`). Tap a well for its pad: licence, operator, status, and in
+    record (a daily list on GoToRig's server, `server/newwells.mjs`; Alberta's from GeoView, or from AER's monthly ST37 list
+    when GeoView doesn't answer, and each province keeps its old dots if its source is down). Tap a well for its pad: licence, operator, status, and in
     BC spud / rig release / completion dates.
   - **Facilities** (batteries, compressors, plants…; Alberta GeoView, BCER): red outline where the record lists sour gas (H₂S).
   - **GoToRig's own copy of the wells and facilities** (`server/energy.mjs`), so a government map server outage doesn't blank
