@@ -317,7 +317,13 @@ export async function refreshEnergy(pool, store, { log = () => {}, now = Date.no
   const save = () => store.set('energy:state', state);
   const due = (key) => force || !state[key]?.checked || now - new Date(state[key].checked).getTime() > 20 * 3600e3;
   const done = async (key, version) => { state[key] = { version, checked: new Date(now).toISOString(), ok: new Date(now).toISOString() }; await save(); };
-  const failed = async (key, e) => { state[key] = { ...state[key], checked: new Date(now).toISOString(), error: e.message }; await save(); log(`${key} not refreshed: ${e.message}`); };
+  // A failure is kept in the history of runs too (ok false), so the record shows when a source was down.
+  const RUN = { 'bcer-well': ['bcer', 'well', 'bc'], 'bcer-fac': ['bcer', 'fac', 'bc'], st102: ['aer-st102', 'fac', 'ab'], st37: ['aer-st37', 'well', 'ab'] };
+  const failed = async (key, e) => {
+    state[key] = { ...state[key], checked: new Date(now).toISOString(), error: e.message }; await save(); log(`${key} not refreshed: ${e.message}`);
+    const [source, kind, prov] = RUN[key];
+    await pool.query('insert into energy_runs (source, kind, prov, version, ok, counts) values ($1, $2, $3, $4, false, $5)', [source, kind, prov, state[key].version || '', JSON.stringify({ error: e.message.slice(0, 300) })]).catch(() => {});
+  };
 
   for (const kind of ['well', 'fac']) {
     const key = `bcer-${kind}`;

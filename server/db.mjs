@@ -211,6 +211,27 @@ create table if not exists road_seen (               -- the lines a full copy un
   id   text not null,
   primary key (prov, id)
 );
+-- GoToRig's own copy of the land grid (server/gridcopy.mjs): Alberta's townships and sections (ATS), and BC's
+-- Peace River Block townships and sections and NTS blocks (BCER). Quarters, LSDs and NTS units are drawn by
+-- splitting these. History in energy_changes and energy_runs with kind 'grid'.
+create table if not exists grid_cells (
+  part        text not null,                  -- which layer: ab-twp, ab-sec, bc-twp, bc-sec, bc-nts
+  id          text not null,                  -- a hash of the shape's type, name and outline
+  cls         text not null,                  -- twp, sec or blk (NTS block)
+  name        text not null,                  -- m-twp-rge, m-twp-rge-sec, or the NTS block (094J16B)
+  ref         text not null default '',
+  line        text not null,                  -- the outline, encoded (public/leaseroads.js)
+  bbox        box not null,
+  first_seen  timestamptz not null default now(),
+  removed_at  timestamptz,
+  primary key (part, id)
+);
+create index if not exists grid_cells_box on grid_cells using gist (bbox) where removed_at is null;
+create table if not exists grid_seen (               -- the shapes a full copy under way has seen so far (emptied when it ends)
+  part text not null,
+  id   text not null,
+  primary key (part, id)
+);
 create table if not exists road_cache (             -- OpenStreetMap roads for route searches (server/roads.mjs): public map data, gzipped
   key         text primary key,                     -- sha-256 of the Overpass query
   body        bytea not null,

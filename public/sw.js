@@ -3,9 +3,9 @@
 // last copy works with no signal; visited map tiles are kept for the field, and routes saved
 // for offline keep their tiles in their own cache (offline.js). Saved sites and
 // routes live in localStorage and never need the network.
-const VERSION = 'v33';
+const VERSION = 'v34';
 const SHELL = `rigs-shell-${VERSION}`, DATA = 'rigs-data', TILES = 'rigs-tiles-2', SAVED = 'rigs-saved-tiles'; // prefixed: novixel.ca is shared with other apps
-const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'dirsearch.js', 'fresh.js', 'aliases.js', 'abroads.js', 'alerts.js', 'offline.js', 'layers.js', 'bcroads.js', 'drive.js', 'checkin.js', 'deals.js', 'tip.js', 'dictate.js', 'flick.js', 'energy.js', 'leaseroads.js', 'restore.js', 'manifest.webmanifest',
+const SHELL_FILES = ['./', 'index.html', 'style.css', 'app.js', 'geo.js', 'search.js', 'sites.js', 'follow.js', 'dirsearch.js', 'fresh.js', 'aliases.js', 'abroads.js', 'alerts.js', 'offline.js', 'layers.js', 'bcroads.js', 'drive.js', 'checkin.js', 'deals.js', 'tip.js', 'dictate.js', 'flick.js', 'energy.js', 'leaseroads.js', 'landgrid.js', 'restore.js', 'manifest.webmanifest',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css', 'vendor/markercluster/leaflet.markercluster.js', 'vendor/markercluster/MarkerCluster.css', 'icons/icon.svg', 'icons/icon-192.png',
   'data/dls-townships.json'];
 const MAX_TILES = 1500;
@@ -25,7 +25,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin === location.origin && (url.pathname.endsWith('/data/rigs.json') || /\/api\/(rigs|aliases|checkins|places\/\w+\/-?\d+\/-?\d+|energy\/(well|fac)\/-?\d+\/-?\d+|roads\/-?\d+\/-?\d+)$/.test(url.pathname))) {
+  if (url.origin === location.origin && (url.pathname.endsWith('/data/rigs.json') || /\/api\/(rigs|aliases|checkins|places\/\w+\/-?\d+\/-?\d+|energy\/(well|fac)\/-?\d+\/-?\d+|roads\/-?\d+\/-?\d+|grid\/(t\/)?-?\d+\/-?\d+)$/.test(url.pathname))) {
     e.respondWith(networkFirst(req, DATA));
   } else if (url.origin === location.origin && url.pathname.includes('/api/')) {
     return;   // anything else from the API: straight to the network
@@ -46,7 +46,8 @@ async function networkFirst(req, name) {
     if (res.ok) c.put(req, res.clone());
     return res;
   } catch {
-    return (await c.match(req)) || Response.error();
+    // (a route saved for offline keeps its grid squares with its map pictures)
+    return (await c.match(req)) || (await (await caches.open(SAVED)).match(req.url)) || Response.error();
   }
 }
 async function staleWhileRevalidate(req, name) {

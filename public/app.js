@@ -32,6 +32,7 @@ import { micsEverywhere } from './dictate.js';
 import { flickAway, tapOutside } from './flick.js';
 import { energyCellsFor, COPY_SOURCE } from './energy.js';
 import { roadStyle, copyToFeatures, decodeLine } from './leaseroads.js';
+import { ATS_SERVICE, BC_GRID_SERVICE, GRID_FINE_ZOOM, gridCoarseFor, gridShape } from './landgrid.js';
 
 /* global L */
 const $ = (s) => document.querySelector(s);
@@ -60,7 +61,7 @@ const bases = {
 let base = bases.street.addTo(map);
 
 // Alberta Township System grid, drawn by the Government of Alberta's public map service.
-const ATS = 'https://geospatial.alberta.ca/titan/rest/services/base/alberta_township_system/MapServer';
+const ATS = ATS_SERVICE;
 // An ArcGIS map service drawn as map tiles (each tile is one export of that square).
 // keep(s, w, n, e): only squares it says yes to are asked for (a province's service, its own side of the border).
 const ExportLayer = L.TileLayer.extend({
@@ -80,10 +81,82 @@ const abGrid = new ExportLayer('', { service: ATS, crossOrigin: 'anonymous', min
   bounds: AB_BOUNDS, keep: touchesAB, attribution: 'ATS grid © Government of Alberta' });
 // BC's half: the BC Energy Regulator's grid service. In the Peace River Block it draws the same township /
 // section / quarter grid as Alberta (W6M); elsewhere in BC, the NTS grid (map sheets, blocks A–L, units 1–100).
-const BC_GRID = 'https://geoweb-ags.bc-er.ca/arcgis/rest/services/REFERENCE/GRID_EXT/MapServer';
+const BC_GRID = BC_GRID_SERVICE;
 const bcGrid = new ExportLayer('', { service: BC_GRID, crossOrigin: 'anonymous', minZoom: 9, maxZoom: 19, className: 'ats',
   bounds: BC_BOUNDS, keep: touchesBC, attribution: 'BC grid © BC Energy Regulator (BCER Open Data Licence)' });
-const grid = L.layerGroup([abGrid, bcGrid]);
+// Underneath: GoToRig's own copy of the grid (server/gridcopy.mjs, public/landgrid.js), drawn in their greys
+// with the same look (.ats), so the grid stays on the map when their servers are down. Its own labels show
+// only on a province whose service isn't answering; otherwise theirs, on top, are the ones you read.
+const gridSquares = new Map();   // 'cy/cx' (small squares) or 't/cy/cx' (big ones) -> items | Promise
+function gridSquare(key) {
+  const have = gridSquares.get(key);
+  if (have) return have;
+  const p = fetch(`api/grid/${key}`, { signal: AbortSignal.timeout(25000) }).then((r) => (r.ok ? r.json() : {}))
+    .then((j) => { const items = Array.isArray(j.items) ? j.items : []; if (gridSquares.size > 300) gridSquares.clear(); gridSquares.set(key, items); return items; })
+    .catch(() => { gridSquares.delete(key); return []; });
+  gridSquares.set(key, p);
+  return p;
+}
+const gridDown = { ab: false, bc: false };   // a province's grid service not answering: draw our labels there
+const shapeCache = new Map();   // 'z|cls|name|line' -> what to draw, with each line's box
+function gridShapeAt(cls, name, line, z) {
+  const k = `${z}|${cls}|${name}|${line}`;
+  let v = shapeCache.get(k);
+  if (v) return v;
+  const d = gridShape(cls, name, linePts(line), z);
+  for (const l of d.lines) { let s = 90, n = -90, w = 180, e = -180; for (const [la, lo] of l.pts) { if (la < s) s = la; if (la > n) n = la; if (lo < w) w = lo; if (lo > e) e = lo; } l.b = [s, w, n, e]; }
+  v = { ...d, prov: cls === 'twp' || cls === 'sec' ? 'ab' : 'bc' };
+  if (shapeCache.size > 30000) shapeCache.clear();
+  shapeCache.set(k, v);
+  return v;
+}
+const GridCopy = L.GridLayer.extend({
+  createTile(c, done) {
+    const tile = L.DomUtil.create('canvas', 'grid-tile'), size = this.getTileSize(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    tile.width = size.x * dpr; tile.height = size.y * dpr;
+    const b = this._tileCoordsToBounds(c), pad = 0.01;
+    const S = b.getSouth() - pad, N = b.getNorth() + pad, W = b.getWest() - pad, E = b.getEast() + pad;
+    const keys = c.z >= GRID_FINE_ZOOM ? energyCellsFor(S, W, N, E) : gridCoarseFor(S, W, N, E).map((k) => 't/' + k);
+    Promise.all(keys.map(gridSquare)).then((lists) => {
+      if (!this._map) return done(null, tile);
+      const g = tile.getContext('2d'), origin = c.scaleBy(size);
+      g.scale(dpr, dpr); g.lineCap = 'butt'; g.lineJoin = 'miter';
+      const at = (p) => this._map.project(p, c.z).subtract(origin);
+      const seen = new Set(), shapes = [];
+      for (const items of lists) for (const [cls, name, line] of items) {
+        if (seen.has(line)) continue;   // a shape on two squares comes in both
+        seen.add(line);
+        shapes.push(gridShapeAt(cls, name, line, c.z));
+      }
+      for (const sh of shapes) for (const l of sh.lines) {
+        if (l.b[0] > N || l.b[2] < S || l.b[1] > E || l.b[3] < W) continue;   // nowhere near this tile
+        g.beginPath();
+        l.pts.forEach((p, i) => { const q = at(p); i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y); });
+        g.strokeStyle = l.c; g.lineWidth = l.w; g.stroke();
+      }
+      // Labels: each tile draws the ones near it, so one crossing a tile edge is drawn whole across both.
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      for (const sh of shapes) {
+        if (!gridDown[sh.prov]) continue;
+        for (const l of sh.labels) {
+          const q = at(l.at);
+          if (q.x < -90 || q.y < -40 || q.x > size.x + 90 || q.y > size.y + 40) continue;
+          g.font = l.f;
+          const rows = l.t.split('\n'), h = parseInt(l.f.replace(/^bold /, ''), 10) * 1.15;
+          rows.forEach((t, i) => {
+            const y = q.y + (i - (rows.length - 1) / 2) * h;
+            g.lineWidth = 3.5; g.strokeStyle = '#fff'; g.strokeText(t, q.x, y);
+            g.fillStyle = '#000'; g.fillText(t, q.x, y);
+          });
+        }
+      }
+      done(null, tile);
+    });
+    return tile;
+  },
+});
+const ownGrid = new GridCopy({ minZoom: MIN_ZOOM.grid, maxZoom: 19, className: 'ats grid-copy', attribution: 'Land grid: GoToRig’s copy' });
+const grid = L.layerGroup([ownGrid, abGrid, bcGrid]);
 // Lease roads, the ones OpenStreetMap is missing: Alberta's access and facility roads, and the BC
 // Energy Regulator's oil and gas road permits, drawn in Alberta's colours (layers.js).
 // Underneath: GoToRig's own copy of both (server/leaseroads.mjs), drawn the same way, so the roads stay on
@@ -206,15 +279,17 @@ const facilities = L.layerGroup([ownFacs, abFacsGov, bcFacsGov]);
 // A government map service that's down draws nothing, which looks like GoToRig is broken. Say so once
 // (the first few pictures all fail, none loads) and mark it in Map layers, instead of leaving an empty map.
 const serviceDown = {}, serviceCopy = {};   // layer key -> who isn't answering; and whether GoToRig's copy stands in
-function watchService(layer, key, who, copy = false) {
+function watchService(layer, key, who, copy = false, onDown = null) {
   let bad = 0, good = 0;
   layer.on('add', () => { bad = 0; good = 0; });
-  layer.on('tileload', () => { good++; bad = 0; if (serviceDown[key] === who) delete serviceDown[key]; });
+  layer.on('tileload', () => { good++; bad = 0; if (serviceDown[key] === who) delete serviceDown[key]; onDown?.(false); });
   layer.on('tileerror', () => {
     if (copy) serviceCopy[key] = true;
-    if (++bad < 4 || good > 0 || !navigator.onLine || serviceDown[key]) return;
+    if (++bad < 4 || good > 0 || !navigator.onLine) return;
+    onDown?.(true);
+    if (serviceDown[key]) return;
     serviceDown[key] = who;
-    const what = { grid: 'the grid', roads: 'lease roads', wells: 'wells', fac: 'facilities' }[key];
+    const what = { grid: 'land grid', roads: 'lease roads', wells: 'wells', fac: 'facilities' }[key];
     toast(copy ? `${who} isn’t answering right now. Showing GoToRig’s own copy of the ${what} instead.` : `${who} isn’t answering right now, so ${what} can’t show there. It’s their server; try again later.`, 7000);
     if (state.view?.type === 'layers') render();
   });
@@ -223,7 +298,8 @@ function watchService(layer, key, who, copy = false) {
   watchService(abWellsGov, 'wells', 'Alberta’s energy map (AER)', true); watchService(bcWellsGov, 'wells', 'BC Energy Regulator’s map', true);
   watchService(abFacsGov, 'fac', 'Alberta’s energy map (AER)', true); watchService(bcFacsGov, 'fac', 'BC Energy Regulator’s map', true);
   watchService(abRoads, 'roads', 'Alberta’s access road map', true); watchService(bcRoads, 'roads', 'BC Energy Regulator’s road map', true);
-  watchService(abGrid, 'grid', 'Alberta’s township grid service'); watchService(bcGrid, 'grid', 'BC Energy Regulator’s grid service');
+  const gridLabels = (prov) => (down) => { if (gridDown[prov] !== down) { gridDown[prov] = down; ownGrid.redraw(); } };
+  watchService(abGrid, 'grid', 'Alberta’s township grid service', true, gridLabels('ab')); watchService(bcGrid, 'grid', 'BC Energy Regulator’s grid service', true, gridLabels('bc'));
 }
 map.attributionControl.setPrefix(false);
 
@@ -1077,7 +1153,7 @@ function poiCard(p) {
 
 // ---------------------------------------------------------------- Map layers
 const LAYER_INFO = {
-  grid: ['Land grid (LSD / NTS)', 'Alberta’s townships, sections and LSDs; in BC, the Peace River Block’s townships, sections and quarters, and the NTS grid (map sheet, block, unit) everywhere else. Shows from zoom 9 in.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence)'],
+  grid: ['Land grid (LSD / NTS)', 'Alberta’s townships, sections and LSDs; in BC, the Peace River Block’s townships, sections and quarters, and the NTS grid (map sheet, block, unit) everywhere else. Shows from zoom 9 in.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy'],
   roads: ['Lease roads', 'Alberta’s access and facility roads and BC’s oil and gas roads, many of them missing from Google Maps. Dashed black: dry weather only; dashed blue: winter roads.', 'Government of Alberta · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy'],
   wells: ['Wells', 'Oil, gas and service wells in Alberta and BC: violet, abandoned ones small and grey. Big green dots: drilled in the last 12 months, no completion on record yet. Tap one for its licence (UWI or WA number), operator, status and dates.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy (AER ST37)'],
   fac: ['Facilities', 'Batteries, compressor stations, gas plants and other oil and gas facilities: teal squares. A red outline means the record lists sour gas (H₂S). Tap one for its type, operator and licence.', 'Government of Alberta energy map (GeoView) · BC Energy Regulator (BCER Open Data Licence) · GoToRig keeps its own copy (AER ST102)'],
@@ -1647,6 +1723,13 @@ async function offlineRoute(s, btn) {
   const roadsOn = layersOn.roads || map.hasLayer(leaseRoads);
   const extra = ab || bc ? tiles({ zooms: [12, 13, 14], spotZooms: [15], spots }).flatMap((t) => [
     ...(ab ? [abGrid.getTileUrl(t)] : []), ...(bc ? [bcGrid.getTileUrl(t)] : []), ...(roadsOn && ab ? [abRoads.getTileUrl(t)] : []), ...(roadsOn && bc ? [bcRoads.getTileUrl(t)] : [])]) : [];
+  // GoToRig's own grid copy for the same squares, so the grid shows with no signal even past the pictures saved.
+  const gridKeys = new Set();
+  if (ab || bc) for (const t of tiles({ zooms: [12] })) {
+    const nw = map.unproject([t.x * 256, t.y * 256], t.z), se = map.unproject([(t.x + 1) * 256, (t.y + 1) * 256], t.z);
+    for (const k of energyCellsFor(se.lat, nw.lng, nw.lat, se.lng)) gridKeys.add(k);
+  }
+  extra.push(...[...gridKeys].map((k) => new URL(`api/grid/${k}`, location.href).href));
   let urls = [...street, ...extra];
   if (urls.length > MAX_ROUTE_TILES) urls = [...street.slice(0, Math.max(0, MAX_ROUTE_TILES - extra.length)), ...extra].slice(0, MAX_ROUTE_TILES);
   btn.disabled = true;

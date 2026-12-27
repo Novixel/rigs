@@ -75,9 +75,25 @@ roads were the biggest map layer still drawn straight from government servers, a
 | Alberta access and facility roads | `geospatial.alberta.ca/titan/…/transportation/access_facility_roads/MapServer/0` | 1,076,398 | No bulk download (open.alberta.ca's "Others" link goes to Altalis; GeoDiscover points back to this service). Row numbers run to 4.7 million, so the copy lists them first (`returnIdsOnly`, 8.6 MB) and asks for runs of 2,000 (539 pages, 3 at a time: about 4 minutes for the first copy, 1,076,375 distinct lines, 273 MB in Postgres; a minute for a new copy of an unchanged service). Newest `UPDATE_DATE` 2025-07-02: it changes rarely, so the count, highest row number and newest edit are checked daily and a new copy taken only when they change (or every 6 months). Open Government Licence – Alberta. |
 | BC oil and gas roads | BCER `PASR/PASR_ROAD_SEGMENT_LN/MapServer/0` | 10,271 segments | All "Approved": 5,754 all-weather (LTAW), 2,878 + 1,180 winter (SNIC, ETWA), 438 low-grade (STLG), 21 untyped. Weekly. BCER Open Data Licence. |
 
-Still read live from others (Dec 2026): the land grid pictures (Alberta's ATS service, BCER's GRID_EXT; Alberta's
-townships are also bundled in `public/data/dls-townships.json`, enough to draw the grid ourselves), the green
-drilled-not-completed dots in Alberta (GeoView), and OpenStreetMap's roads for route searches (cached 14 days on our server).
+Still read live from others (Dec 2026): the green drilled-not-completed dots in Alberta (GeoView), and OpenStreetMap's
+roads for route searches (cached 14 days on our server). The grid pictures still load on top of GoToRig's grid copy (below).
+
+### GoToRig's own copy of the land grid (December 2026)
+
+Tristan: "Yeah build a land grid and log things so we have a history of stuff". Only the outlines that carry everything
+finer are kept; the rest is split from them, the way the governments' own layers are built.
+
+| Data | Service | Rows (Dec 2026) | Notes |
+|---|---|---|---|
+| Alberta townships | ATS `base/alberta_township_system/MapServer/14` | 7,237 (7,261 outlines) | ~140 points each (they follow the road allowances). Max 1,000 rows a page. |
+| Alberta sections | ATS layer 18, `RA = ' '` | 252,578 (of 756,369: the rest are road allowance strips, RS / RW / RI) | 16 points: 4 to a side, at the LSD corners (checked against layer 20's LSDs: LSD 1's corner matches to 1 m). Quarters (layer 19, 1.9 M) and LSDs (layer 20, 5.7 M) are split from them. 99.2% split cleanly; the rest are part sections at a meridian or the border, drawn as outlines. |
+| BC Peace River Block townships, sections | BCER `REFERENCE/GRID_EXT/MapServer/7`, `/8` | 180, 5,536 | Sections have 16 points like Alberta's (96% split; the rest are cut). Quarters (layer 9, 21,827) split from them. |
+| BC NTS blocks | GRID_EXT layer 4 | 13,976 (14,001 outlines) | 80 points: 20 to a side, at the quarter-unit corners. Units (layer 5, 1.37 M) and quarter units split from them (96%; blocks clipped by the Alberta border are drawn as outlines). |
+
+The whole copy is about 92 MB and takes under a minute (24 s for an unchanged re-copy, which writes nothing). On screen the
+governments' pictures show each part one zoom later than their scale ranges say: Alberta townships from 9 (labels 10–14),
+sections 13, quarters 14, LSDs 15; BC Peace River Block sections 12; NTS sheets from 9, blocks 11, units 13 (numbers 14).
+Their labels end up white with a black edge (the app inverts their pictures, `.ats`), and the copy is drawn the same way.
 
 ### Looked at, not used (licence)
 

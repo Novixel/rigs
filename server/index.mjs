@@ -8,6 +8,9 @@
 //   GET /api/energy/<well|fac>/<cy>/<cx>   GoToRig's own copy of the wells or facilities in one map square
 //                      (server/energy.mjs; squares in public/energy.js), drawn under the governments' map pictures
 //   GET /api/energy/at?lat=&lon=&r=&w=1&f=1   the stored card data under a tap, for when a government service is down
+//   GET /api/grid/<cy>/<cx>   GoToRig's own copy of the land grid in one small map square (server/gridcopy.mjs): sections,
+//                      townships and NTS blocks, for drawing zoomed in (quarters, LSDs and units are split from them)
+//   GET /api/grid/t/<cy>/<cx>   townships and NTS blocks in one big square (1° × 2°, public/landgrid.js), for zoomed out
 //   GET /api/roads/<cy>/<cx>   GoToRig's own copy of the lease roads in one map square (server/leaseroads.mjs), for drawing
 //   GET /api/roads/in?p=ab|bc&k=main|all&s=&w=&n=&e=   the copy's roads in a box, for the directions search
 //   GET /api/ready     200 once the server is up (Railway's deploy check)
@@ -48,6 +51,8 @@ import { cleanRoadAsk, roadsFor } from './roads.mjs';
 import { energyCell, energyAt } from './energy.mjs';
 import { energyCellOk } from '../public/energy.js';
 import { roadCell, roadsIn, ROUTE_MAX_AREA } from './leaseroads.mjs';
+import { gridCell, gridCoarse, gridFilled } from './gridcopy.mjs';
+import { gridCoarseOk } from '../public/landgrid.js';
 
 const ROOT = fileURLToPath(new URL('../public/', import.meta.url));
 const PORT = +process.env.PORT || 8080;
@@ -174,7 +179,33 @@ async function roadBody(cy, cx, keep) {
   return body;
 }
 
+// The land grid copy: changes about never, so a square is kept 30 minutes here and a day on phones, once
+// every layer's first copy is in (before that a square may be half filled, so nobody keeps it).
+const gridCache = new Map();   // 'f/cy/cx' or 't/cy/cx' -> { at, body }
+let gridDone = { at: 0, ok: false };
+async function gridReady() {
+  if (gridDone.ok || Date.now() - gridDone.at < 60_000) return gridDone.ok;
+  gridDone = { at: Date.now(), ok: await gridFilled(kvStore).catch(() => false) };
+  return gridDone.ok;
+}
+async function gridBody(kind, cy, cx, keep) {
+  const k = `${kind}/${cy}/${cx}`, c = gridCache.get(k);
+  if (keep && c && Date.now() - c.at < 30 * 60_000) return c.body;
+  const body = JSON.stringify({ v: 1, ...(await (kind === 't' ? gridCoarse : gridCell)(db(), cy, cx)) });
+  if (gridCache.size > 400) gridCache.clear();
+  if (keep) gridCache.set(k, { at: Date.now(), body });
+  return body;
+}
+
 async function api(req, res, path, url) {
+  const gc = path.match(/^\/api\/grid\/(t\/)?(-?\d{1,4})\/(-?\d{1,4})$/);
+  if (gc) {
+    const coarse = !!gc[1], cy = +gc[2], cx = +gc[3];
+    if (!(coarse ? gridCoarseOk(cy, cx) : energyCellOk(cy, cx))) return json(req, res, 404, { error: 'outside Alberta and BC' });
+    if (!dbReady) return json(req, res, 200, { v: 1, items: [], live: false });
+    try { const keep = await gridReady(); return send(req, res, 200, await gridBody(coarse ? 't' : 'f', cy, cx, keep), TYPES['.json'], { 'Cache-Control': keep ? 'public, max-age=86400' : 'no-cache' }); }
+    catch (e) { console.error('grid cell:', e.message); return json(req, res, 503, { error: 'not available' }); }
+  }
   const rc = path.match(/^\/api\/roads\/(-?\d{1,4})\/(-?\d{1,4})$/);
   if (rc) {
     const cy = +rc[1], cx = +rc[2];

@@ -119,6 +119,10 @@ try {
   check('server: /api/energy/at answers empty without a database', Array.isArray(enAt.wells) && Array.isArray(enAt.facs), JSON.stringify(enAt));
   const enOdd = await Promise.all(['/api/energy/well/100/-238', '/api/energy/gas/220/-238', '/api/energy/at?lat=10&lon=-118'].map((p) => fetch(base + p).then((r) => r.status)));
   check('server: well squares outside Alberta and BC, odd kinds and far taps refused', enOdd.join() === '404,404,400', enOdd.join());
+  const gd = await Promise.all(['/api/grid/220/-238', '/api/grid/t/55/-60'].map((p) => fetch(base + p).then((r) => r.json())));
+  check('server: /api/grid squares (small and big) answer empty without a database', gd.every((j) => Array.isArray(j.items) && j.items.length === 0 && j.live === false), JSON.stringify(gd));
+  const gdOdd = await Promise.all(['/api/grid/100/-238', '/api/grid/t/47/-60', '/api/grid/t/55/-50', '/api/grid/x/55/-60'].map((p) => fetch(base + p).then((r) => r.status)));
+  check('server: grid squares outside Alberta and BC refused', gdOdd.slice(0, 3).every((x) => x === 404) && gdOdd[3] !== 200, String(gdOdd));
   const rd = await (await fetch(`${base}/api/roads/220/-238`)).json();
   check('server: /api/roads/<square> answers empty without a database', Array.isArray(rd.ab) && Array.isArray(rd.bc) && rd.live === false, JSON.stringify(rd));
   const rdIn = await (await fetch(`${base}/api/roads/in?p=ab&k=main&s=55&w=-119&n=55.5&e=-118`)).json();

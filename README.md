@@ -122,6 +122,17 @@ A free, fast rig locator and LSD / NTS converter for **Alberta and BC**, built o
     governments' pictures, and the directions search reads them (`/api/roads/in`), asking the governments only until the
     first copy is in. A line's id is a hash of what it is, so the history (`energy_changes`, kind `road`) shows lines added,
     removed and back. Open Government Licence – Alberta and the BCER Open Data Licence both allow this with attribution.
+  - **GoToRig's own copy of the land grid** (`server/gridcopy.mjs`, `public/landgrid.js`): Alberta's townships and sections
+    (ATS) and BC's Peace River Block townships and sections and NTS blocks (BCER), about 280,000 outlines, 92 MB. Quarters,
+    LSDs, NTS units and quarter units are split from them: a section's outline has a point at every LSD corner, a block's at
+    every quarter-unit corner, so they land where the governments' grids put them (part sections at a meridian or the
+    border are drawn as outlines only). Checked weekly, taken again only when a layer changes (a full copy takes about a
+    minute; an unchanged one writes nothing). The map draws it under the governments' pictures in their colours, and its
+    own labels only for a province whose grid service isn't answering; zoomed out it asks for townships and NTS blocks in
+    1° × 2° squares (`/api/grid/t/<cy>/<cx>`), zoomed in for everything in a small square (`/api/grid/<cy>/<cx>`), and a
+    route saved for offline keeps its squares. History in `energy_changes` (kind `grid`).
+  - **Every copy's runs are on record** in `energy_runs`, the failed ones too (with the error), so the history shows when a
+    government source was down; each ingest run's whole log is kept in `ingest_runs`.
   - **Fuel stops** (UFA, Co-op and cardlocks marked), **pullouts and rest stops** (with BC's highway rest areas) and **places to
     stay**: OpenStreetMap, refreshed weekly, sent by map square (`server/places.mjs`).
   - Each province's map pictures are only asked for on its side of the border, and nothing loads for a layer that's off.
@@ -170,7 +181,8 @@ public/            static site (no framework, no build step)
   data/dls-townships.json  built by scripts/build-grid.mjs
 server/            GoToRig server (Node + Postgres): static files, /api/*, link previews
   index.mjs  db.mjs  ingest.mjs (4x a day)  suggest.mjs  review.mjs  roads.mjs (road cache for route searches)
-  energy.mjs zipread.mjs (well and facility copy)  leaseroads.mjs (lease road copy)
+  energy.mjs zipread.mjs (well and facility copy)  copyfill.mjs (taking a map service's copy, in steps, with history)
+  leaseroads.mjs (lease road copy)  gridcopy.mjs (land grid copy)
 scripts/
   build-data.mjs   AER ST49 + ST1, BCER rig list + well layer  →  rigs.json   (~15 s)
   build-grid.mjs   Alberta ATS v4.1 townships  →  dls-townships.json      (rarely)
@@ -182,6 +194,7 @@ test/drive.test.mjs     Lease road view: polyline, simplifying, recording rules,
 test/checkin.test.mjs   check-in status rules, what the server takes, finding a site from directions
 test/energy.test.mjs    the well and facility copy: AER's spreadsheet zip and shapefile read with no packages, rows to sites, changes over time, squares
 test/leaseroads.test.mjs  the lease road copy: line format, service answers to rows, a fill in steps across runs, history, the thin-list guard
+test/landgrid.test.mjs  the land grid copy: sections into quarters and LSDs and blocks into units as the governments number them, big squares, a fill with history and failed runs
 test/ux.test.mjs        which boxes get a mic, spoken words into a box, what counts as a flick or a tap
 test/restore.test.mjs   email backup: what's backed up, the email, sending through Resend (no database needed)
 test/dirsearch.test.mjs finding a site from directions: shorthand, miles, reversed sheets, named roads first, km from the
