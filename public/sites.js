@@ -149,7 +149,8 @@ export function normalizeDirections(text, { miles = sheetSaysMiles(text) } = {})
 
 // Distances in typed directions: "60 km", "7.5km", "800 m", "5 miles". A number glued to a letter
 // (e.g. the 5 in "W5M") is not a distance.
-const DIST = /(?:^|[^\w./-])(\d+(?:[.,]\d+)?)\s*(km|kms|kilometers?|kilometres?|k|miles?|mi|m|meters?|metres?)\b/i;
+// ".8km" (no leading zero) is 0.8 km too.
+const DIST = /(?:^|[^\w./-])(\d+(?:[.,]\d+)?|\.\d+)\s*(km|kms|kilometers?|kilometres?|k|miles?|mi|m|meters?|metres?)\b/i;
 /** A number and its unit -> km. Kilometres unless it says miles; "2 m" is a short "2 km", not 2 metres. */
 function toKm(v, unit) {
   if (/^k/i.test(unit)) return v;
@@ -163,7 +164,7 @@ export function distanceIn(text) {
   return toKm(parseFloat(m[1].replace(',', '.')), m[2]);
 }
 // "go 0.2", "travel approx 24.5": a bare number after a driving word is a distance.
-const BARE_GO = /\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy|km|kms|k|mi|miles?|m|kilomet\w*|met(?:er|re)s?)\b)/gi;
+const BARE_GO = /\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?|\.\d+)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy|km|kms|k|mi|miles?|m|kilomet\w*|met(?:er|re)s?)\b)/gi;
 
 /** Every distance in a piece of text, in km ("go 0.2" after go/drive/travel counts as km). */
 function distancesIn(text) {
@@ -171,7 +172,7 @@ function distancesIn(text) {
   const re = new RegExp(DIST.source, 'gi');
   for (const m of String(text).matchAll(re)) out.push(toKm(parseFloat(m[1].replace(',', '.')), m[2]));
   if (!out.length) {
-    const bare = String(text).match(/\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy)\b)/i);
+    const bare = String(text).match(/\b(?:go|drive|travel|continue|follow\w*)(?:\s+(?:for|about|approx\.?|another|down|up|along|it))*\s+~?(\d{1,3}(?:[.,]\d+)?|\.\d+)(?![\d.,]|\s*(?:th|st|nd|rd|ave|street|road|hwy)\b)/i);
     if (bare) out.push(parseFloat(bare[1].replace(',', '.')));
   }
   return out;
@@ -182,7 +183,7 @@ function distancesIn(text) {
 //   "to <road>"      "hwy 49 to BA road", "24.5 km to Cabin rd" (turn onto that road, side unknown)
 const ROADWORD = String.raw`(?:road|rd|hwy|highway|trail|lane|ln|ave|avenue|street|st|drive|dr|fsr|lease road|access road)`;
 const NUMROAD = String.raw`(?:hwy|highway|rr|range\s*road|range\s*rd|twp|twp\s*rd|township\s*road|township\s*rd|road|rd)\s*#?\s*\d+[a-z]?(?![.,]?\d|\s*(?:km|kms|k|m|kilomet\w*|met(?:er|re)s?)\b)`;
-const TURN_AT = new RegExp(String.raw`\b(?:(?:turn|hang\s+a|take\s+a|make\s+a|hook\s+a|go|bear|veer)\s+)?(?:(?:sharp|hard|slight|quick)\s+)?(?:right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)`, 'gi');
+const TURN_AT = new RegExp(String.raw`\b(?:(?:turn|hang\s+a|take\s+a|make\s+a|hook\s+a|go|bear|veer|stay|keep)\s+)?(?:(?:sharp|hard|slight|quick)\s+)?(?:right|left|rt|lt)\b(?!\s+(?:side|hand|of)\b)`, 'gi');
 const TO_ROAD = new RegExp(String.raw`\b(?:to|onto|until|till|up\s+to)\s+(?:the\s+)?(?:${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'gi');
 //   "continue straight on 11-15 access for 3 km" (no turn, but its own step and its own pin)
 const STRAIGHT = /\b(?:(?:continue|keep(?:\s+going)?|carry\s+on|go|stay)\s+straight|straight\s+(?:on|onto|through|thru|across|past))\b/i;
@@ -190,6 +191,12 @@ const STRAIGHT_AT = new RegExp(String.raw`\b(?:continue|keep(?:\s+going)?|carry\
 // A road named right after on/onto needs no "road" word: "left onto Canfor for 11.6km", "right on Cut Across 7.5 km".
 const BARE_ONTO = new RegExp(String.raw`\b(?:right|left|rt|lt|straight)\s+(?:on|onto)\s+(?:the\s+)?([a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?)(?=\s+(?:for|travel|go|drive|about|approx|around|roughly|until|till|then|to|past|and|~|\d)\b|\s*~|\s*[.,;!]|\s*$)`, 'i');
 const FILLER = /^(?:the|a|an|this|that|there|here)$/i;
+// "south on the Benbow Road", "head west along Gold Creek Road": the road a step drives, with no turn onto it.
+const ALONG = new RegExp(String.raw`\b(?:north|south|east|west)(?:bound)?\s+(?:on|along|down|up)\s+(?:the\s+)?([a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i');
+const FORK = /\b(?:stay|keep)\s+(?:to\s+the\s+)?(?:right|left|rt|lt)\b/i;
+// "Stay right at 2.5km and travel 4.5km": the fork is 2.5 km along the road before it, and 4.5 km
+// is the whole of that road (2 km more after the fork). The Fox Creek sheet (Dec 28) reads that way.
+const FORK_AT = new RegExp(String.raw`\b(?:stay|keep)\s+(?:to\s+the\s+)?(?:right|left|rt|lt)\s+at\s+(?:km\s*)?~?(\d+(?:[.,]\d+)?|\.\d+)\s*(?:km|kms|k)?\b(?:.*?\b(?:and\s+)?(?:travel|go|drive|continue|for)\b\D*?(\d+(?:[.,]\d+)?|\.\d+)\s*(?:km|kms|k)\b)?`, 'i');
 // "From the hwy 40 traffic circle", "From Hwy 97 & Hwy 2": a place on the highway network, not a town.
 const HWY = String.raw`(?:hwy|highway)\s*#?\s*\d+[a-z]?`;
 const LANDMARK_WORD = String.raw`(?:traffic\s+circle|roundabout|circle|junction|jct|intersection|interchange|overpass|cloverleaf)`;
@@ -222,6 +229,7 @@ export function stepIntent(text) {
     || t.match(new RegExp(String.raw`\b(?:to|onto|until|till|up\s+to)\s+(?:the\s+)?(${NUMROAD}|[a-z0-9.'&-]+(?:\s+[a-z0-9.'&-]+){0,3}?\s+${ROADWORD})\b`, 'i'))?.[1]
     || t.match(BARE_ONTO)?.[1]?.replace(/^(?:the)\s+/i, '')
     || t.match(new RegExp(String.raw`\b(${NUMROAD})\b`, 'i'))?.[1]   // "hwy 49", "north on RR 64"
+    || t.match(ALONG)?.[1]   // "head south on the Benbow Road"
     || null;
   const heading = (t.match(/\b(north|south|east|west)(?:bound)?\b/i)?.[1] || '').toLowerCase() || null;
   const ks = distancesIn(t);
@@ -233,6 +241,8 @@ export function stepIntent(text) {
     km: ks.length ? Math.round(ks.reduce((a, b) => a + b, 0) * 1000) / 1000 : null,
     into: /\binto\b/i.test(t) && !/\binto\s+(?:town|the\s+city)\b/i.test(t),
     straight: !side && STRAIGHT.test(t),
+    // "Stay right at the Y", "keep left": a fork, where the road splits and neither way is a real turn.
+    fork: !!side && FORK.test(t),
     start,
   };
 }
@@ -257,7 +267,18 @@ function startOf(t) {
  *   "hwy 49 to BA road travel for 24.5km to Cabin rd. Turn right go past the plant ..." -> one step per turn
  */
 export function parseDirections(text) {
-  return splitDirections(text).slice(0, LIMITS.steps).map(({ text: t }) => ({ text: t.slice(0, LIMITS.step), km: stepIntent(t).km, lat: null, lon: null }));
+  const steps = splitDirections(text).slice(0, LIMITS.steps).map(({ text: t }) => ({ text: t.slice(0, LIMITS.step), km: stepIntent(t).km, lat: null, lon: null }));
+  // "Turn right onto McCorkles Road. Stay right at 2.5km and travel 4.5km": the 2.5 km belong to
+  // McCorkles Road (where the fork is), and the fork step drives what is left of the 4.5.
+  steps.forEach((st, i) => {
+    const m = i > 0 && normalizeDirections(st.text).match(FORK_AT);
+    if (!m) return;
+    const at = parseFloat(m[1].replace(',', '.')), total = m[2] != null ? parseFloat(m[2].replace(',', '.')) : null;
+    const prev = steps[i - 1];
+    if (prev.km == null) prev.km = at;
+    if (total != null) st.km = total > at ? Math.round((total - at) * 1000) / 1000 : total;
+  });
+  return steps;
 }
 
 function splitDirections(text) {

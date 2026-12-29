@@ -2595,9 +2595,9 @@ function showPartial(text, steps, ans, r, start) {
   const pts = [start, ...r.line.filter((_, i) => i % 10 === 0), ...r.pins.filter(Boolean).map((p) => [p.lat, p.lon])];
   const why = r.notes[0] || 'The road map doesn’t reach the end of these directions.';
   const fitted = r.failedStep ?? placed;   // steps that fit all the way
-  showAsk(`<div class="ask-q">${fitted ? `The map fits ${fitted} of ${steps.length} steps` : 'These steps don’t fit the road map'}</div>
+  showAsk(`<div class="ask-q">${r.unsure ? 'The map can’t place this site for sure' : fitted ? `The map fits ${fitted} of ${steps.length} steps` : 'These steps don’t fit the road map'}</div>
     <div class="ask-sub">${esc(why)}</div>
-    <div class="ask-sub">No ★ was saved. ${r.line.length ? 'The red line is as far as the map goes. ' : ''}If you know where the site is, place it yourself (Satellite helps).</div>
+    <div class="ask-sub">No ★ was saved. ${r.line.length ? (r.unsure ? 'The red line is the map’s best guess. ' : 'The red line is as far as the map goes. ') : ''}If you know where the site is, place it yourself (Satellite helps).</div>
     <div class="ask-btns two"><button class="btn primary" data-dir-place>Place the site</button><button class="btn" data-ask-done>Close</button></div>`, () => clearPartial());
   // The route in the space left between this card and the bottom sheet.
   setSheet('mini');

@@ -177,4 +177,43 @@ const DC = [55.7596, -120.2353];
   check('Alberta roads loaded with OSM, lease roads not needed', r.ok && asked.join() === 'main');
 }
 
+// ---------------------------------------------------------------- Fox Creek (Dec 28): a real sheet
+// Benbow Road runs out at a T by the Kaybob gas plant, the sheet's "McCorkles Road" has no name on
+// either map, the fork is "Stay right at 2.5km", and two distances have no leading zero. The site:
+// the end of the lease road at HWN's 05-11-061-20W5 pad (licence 0526800), traced by hand on the map.
+{
+  const FOX = 'From Fox Creek head south on the Benbow Road  ( smoke lake campground road) for 7.8km. Follow detour around plant and travel 7.1km turn right onto McCorkles Road. Stay right at 2.5km and travel 4.5km. Turn left for .8km. Turn right for 1.6km. Turn left for .3km. Turn left into location for 1 km.';
+  const SITE_FOX = [54.2593, -116.8961], FOX_CREEK = [54.4062, -116.8005];
+  const st = readingsToKm(parseDirections(FOX)), it = st.map((x) => stepIntent(x.text));
+  check('fox: ".8km" and ".3km" are 0.8 and 0.3 km', st[3].km === 0.8 && st[5].km === 0.3, JSON.stringify(st.map((x) => x.km)));
+  check('fox: "head south on the Benbow Road" is on Benbow Road', it[0].onto === 'Benbow Road' && it[0].heading === 'south' && st[0].km === 14.9);
+  check('fox: "Stay right at 2.5km and travel 4.5km" is a fork 2.5 km along McCorkles, then 2 km more',
+    st.length === 7 && it[1].onto === 'McCorkles Road' && st[1].km === 2.5 && it[2].fork && it[2].side === 'right' && st[2].km === 2, JSON.stringify(st.map((x) => [x.text, x.km])));
+  check('fox: "turn left" is not a fork', !it[3].fork && !stepIntent('keep straight on Gold rd').fork && stepIntent('keep left at the Y').fork);
+  const osm = gz('roads-fox-creek-kaybob'), ab = gz('ab-roads-fox-creek-kaybob').features;
+  const r = await followOnRoads({ start: FOX_CREEK, dest: null, steps: st, box: boxAround(FOX_CREEK, 40), osm: async () => osm, ab: async () => ab });
+  check('fox: found past the end of Benbow Road, to the lease road at 05-11-061-20W5', r.ok && near(r.end, SITE_FOX, 0.3), JSON.stringify({ ok: r.ok, end: r.end, notes: r.notes }));
+  check('fox: the turn onto McCorkles is the one south of the plant', near(at(r.pins[1]), [54.3017, -116.8442], 0.3) && near(at(r.pins[2]), [54.2809, -116.8465], 0.3), JSON.stringify(r.pins));
+  // The sheet as the old reader saw it: three steps with no distance, and a reading that wandered
+  // back into Fox Creek and called it the site. Not a ★ any more.
+  const old = [
+    { text: 'From Fox Creek head south on the Benbow Road for 7.8km. Follow detour around plant and travel 7.1km', km: 14.9 },
+    { text: 'turn right onto McCorkles Road.', km: null }, { text: 'Stay right', km: 7 }, { text: 'Turn left', km: null },
+    { text: 'Turn right for 1.6km.', km: 1.6 }, { text: 'Turn left', km: null }, { text: 'Turn left into location for 1 km.', km: 1 }];
+  const bad = await followOnRoads({ start: FOX_CREEK, dest: null, steps: old, box: boxAround(FOX_CREEK, 40), osm: async () => osm, ab: async () => ab });
+  check('fox: steps with no distance that only fit by guessing are not a found site', !bad.ok && bad.unsure, JSON.stringify({ ok: bad.ok, end: bad.end, notes: bad.notes }));
+  // A reading that drives 20 km and ends back where it started is not the site either.
+  const N = (km) => 55 + km / 111.2, E = (km) => -118 + km / (111.32 * Math.cos(55 * Math.PI / 180));
+  // Each road runs on a little past its corner, so every turn is a real junction.
+  const way = (pts) => ({ type: 'way', tags: { highway: 'unclassified' }, geometry: pts.map(([y, x]) => ({ lat: N(y), lon: E(x) })) });
+  const loop = { elements: [
+    way([[-1, 0], [0, 0], [2, 0], [4, 0], [6, 0], [8, 0], [10, 0], [11, 0]]),
+    way([[10, -1], [10, 0], [10, 1], [10, 2], [10, 3], [10, 4], [10, 5], [10, 6]]),
+    way([[11, 5], [10, 5], [8, 5], [6, 5], [4, 5], [2, 5], [0, 5], [-1, 5]]),
+    way([[0, 6], [0, 5], [0, 4], [0, 3], [0, 2], [0, 1.5]]),
+  ] };
+  const round = followDirections(buildGraph(loop), parseDirections('North 10 km, right 5 km, right 10 km, right 4 km'), [N(0), E(0)], null);
+  check('a route that ends back at its start is not a found site', !round.ok && round.unsure, JSON.stringify({ ok: round.ok, notes: round.notes }));
+}
+
 process.exit(failed ? 1 : 0);

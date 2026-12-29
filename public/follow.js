@@ -183,6 +183,53 @@ function drive(g, from, to, maxKm, onJunction, everyNode = false, stay = null) {
   return { trail, km, end: cur, pv };
 }
 
+const DETOUR_COST = 1;   // a reading that carried on past the end of the road
+/**
+ * drive(), but when the road ends (a T, or a dead end) before the km run out, carry on along the
+ * shortest roads from there: "south on Benbow Road for 7.8km. Follow detour around plant and
+ * travel 7.1km" is one leg on the sheet, and Benbow Road ends at a T by the plant. Every junction
+ * the km could still reach that way is a place the next turn could be.
+ * onJunction(j, pv, km, tlen, run, extra): run.trail is the trail to j (once drive() returns, for
+ * the plain run), extra what carrying on cost.
+ */
+function driveOn(g, from, to, maxKm, lo, onJunction, stay = null) {
+  const run = { trail: null };
+  const r = drive(g, from, to, maxKm, (j, pv, km, tlen) => onJunction(j, pv, km, tlen, run, 0), false, stay);
+  run.trail = r.trail;
+  if (r.km >= lo || r.km >= maxKm) return run;
+  // Where it ended. A dead end is often a track that went straight on where the road bent: back
+  // up to the last junction. Anything else (it stopped at a U-turn) isn't a road running out.
+  let k = r.trail.length - 1, kmAt = r.km;
+  if (g.adj[r.end].length === 1) {
+    while (k > 1 && g.adj[r.trail[k]].length <= 2) { kmAt -= edge(g, r.trail[k - 1], r.trail[k]).km; k--; }
+    if (k <= 1 || g.adj[r.trail[k]].length <= 2) return run;
+  } else if (continuation(g, r.pv, r.end)) return run;
+  const at = r.trail[k], back = r.trail[k - 1], deadEnd = r.trail[k + 1] ?? -1;
+  // Shortest roads out from there (not back the way it came), as far as the km left reach.
+  const dist = new Map([[at, 0]]), via = new Map(), done = new Set();
+  const hk = [0], hv = [at];
+  const push = (d, v) => { let i = hk.length; hk.push(d); hv.push(v); while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= d) break; hk[i] = hk[p]; hv[i] = hv[p]; i = p; } hk[i] = d; hv[i] = v; };
+  const pop = () => { const d = hk[0], v = hv[0], ld = hk.pop(), lv = hv.pop(); if (hk.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= hk.length) break; if (c + 1 < hk.length && hk[c + 1] < hk[c]) c++; if (hk[c] >= ld) break; hk[i] = hk[c]; hv[i] = hv[c]; i = c; } hk[i] = ld; hv[i] = lv; } return [d, v]; };
+  const left = maxKm - kmAt, prefix = r.trail.slice(0, k + 1);
+  while (hk.length) {
+    const [d, j] = pop();
+    if (done.has(j) || d > left) continue;
+    done.add(j);
+    if (j !== at && g.adj[j].length > 2 && kmAt + d >= lo) {
+      const path = [];
+      for (let x = j; x !== at; x = via.get(x)) path.push(x);
+      const trail = prefix.concat(path.reverse());
+      onJunction(j, via.get(j), kmAt + d, trail.length, { trail }, DETOUR_COST);
+    }
+    for (const e of g.adj[j]) {
+      if (j === at && (e.to === back || e.to === deadEnd)) continue;
+      const nd = d + e.km;
+      if (nd <= left && nd < (dist.get(e.to) ?? Infinity)) { dist.set(e.to, nd); via.set(e.to, j); push(nd, e.to); }
+    }
+  }
+  return run;
+}
+
 /** Is this way the road called label ("Road 219", "Spirit River Highway")? */
 function sameRoad(label, w) { return wayLabel(w) === label || nameCost(label, w) < 0; }
 
@@ -349,8 +396,12 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
   for (const [d, i] of seeds) {
     for (const e of g.adj[i]) {
       if (seeds.named && nameCost(first.onto, g.ways[e.way]) >= 0) continue;   // along the named road only
-      const out = headingOut(g, i, e.to);
-      if (first.heading && Math.abs(turnOf(COMPASS[first.heading], out)) > 60) continue;
+      // A named road's heading is read over its first km: Benbow Road leaves Fox Creek north-west
+      // for about 600 m, through a junction, before it bends round to the south.
+      // ("Head south on Benbow Road": it runs west-south-west for its first 3 km. On a named road the
+      // heading only has to pick which way along it, so it gets more room.)
+      const out = seeds.named ? bearing(P(g, i), pointAlong(g, i, e.to, 3)) : headingOut(g, i, e.to);
+      if (first.heading && Math.abs(turnOf(COMPASS[first.heading], out)) > (seeds.named ? 100 : 60)) continue;
       states.push({ node: i, to: e.to, cost: seeds.named ? 0.3 * (d - d0) : d * 0.3, odo: 0, parent: null, pin: pinFor(g, i, e.to, first.km),
         road: wayLabel(g.ways[e.way]), trail: null, step: 0, d0: seeds.named ? d : null,
         nameMiss: !!(first.onto && roadKey(first.onto).num && !seeds.named) });
@@ -400,37 +451,44 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
         for (const v of made) v.trail.run = run.trail;
         continue;
       }
-      const run = drive(g, st.node, st.to, far, (j, pv, km, tlen) => {
-        if (detour(st, j, km)) return;
+      const run = driveOn(g, st.node, st.to, far, lo, (j, pv, km, tlen, run, extra) => {
+        // (Once past the end of the named road, the shortest way from town can be another one.)
+        if (!extra && detour(st, j, km)) return;
         const inB = bearing(P(g, pv), P(g, j));
         const cont = continuation(g, pv, j);
+        // "Stay right": where the road splits, the right-hand way on (or the left), however gentle.
+        const ahead = want.fork ? g.adj[j].filter((e) => e.to !== pv).map((e) => [e, turnOf(inB, headingOut(g, j, e.to))]).filter(([, a]) => Math.abs(a) <= 100) : null;
+        const forkTo = ahead && ahead.length >= 2 ? ahead.reduce((b, x) => (want.side === 'left' ? x[1] < b[1] : x[1] > b[1]) ? x : b)[0].to : null;
         for (const e of g.adj[j]) {
           if (e.to === pv) continue;
           const a = turnOf(inB, headingOut(g, j, e.to));
-          const isTurn = Math.abs(a) >= 25 || (cont && e.to !== cont.to && Math.abs(a) >= 12);
-          if (!isTurn || Math.abs(a) > 165) continue;
-          const side = a > 0 ? 'right' : 'left';
-          if (want.side && side !== want.side) continue;
+          if (want.fork) { if (e.to !== forkTo) continue; }
+          else {
+            const isTurn = Math.abs(a) >= 25 || (cont && e.to !== cont.to && Math.abs(a) >= 12);
+            if (!isTurn || Math.abs(a) > 165) continue;
+            const side = a > 0 ? 'right' : 'left';
+            if (want.side && side !== want.side) continue;
+          }
           if (want.heading && Math.abs(turnOf(COMPASS[want.heading], headingOut(g, j, e.to))) > 60) continue;
           const nc = nameCost(want.onto, g.ways[e.way]);
           const named = signed && nc < 0;
           if (!named && km < lo) { seen++; continue; }
           if (!named && km > hi) continue;
-          let cost = st.cost;
+          let cost = st.cost + extra;
           if (named) cost += L != null ? Math.min(((km - L) / (2 * sigma(L))) ** 2, 16) : km * 0.01;
           else {
             cost += L != null ? ((km - L) / sigma(L)) ** 2 : 0;
             cost += seen * (want.side ? (L != null ? 0.15 : 0.6) : 0.01);   // prefer the first such turn
           }
           cost += nc;
-          cost += Math.abs(a) < 40 ? 0.4 : 0;
+          cost += Math.abs(a) < 40 && !want.fork ? 0.4 : 0;
           seen++;
           const odo = st.odo + km;
           if (dest && restKm[s] != null && haversine(P(g, j), dest) > restKm[s] * 1.3 + 1.5) continue;   // can't reach the site any more
-          keep({ node: j, to: e.to, cost, odo, parent: st, trail: { run: null, len: tlen }, step: s,
+          keep({ node: j, to: e.to, cost, odo, parent: st, trail: { run: null, len: tlen, from: run }, step: s,
             pin: pinFor(g, j, e.to, want.km), road: wayLabel(g.ways[e.way]), legKm: km, named, nameMiss: signed && !named });
         }
-      }, false, stayOn);
+      }, stayOn);
       // Finding the site, last step "left into the lease" with no km: the lease road is often not
       // on the map. Where the km run out is a reading of its own, so a mapped turn wins only when
       // it is near that point, not just any left turn 1.5 km early.
@@ -445,7 +503,7 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
           break;
         }
       }
-      for (const v of made) v.trail.run = run.trail;
+      for (const v of made) v.trail.run = v.trail.from ? v.trail.from.trail : run.trail;
     }
     // A road with the number they gave is on the map: only those turns count. None is: keep the
     // turns the km point to, and say the name didn't match.
@@ -488,7 +546,7 @@ export function followDirections(g, steps, start, dest, { debug } = {}) {
   }
   states.sort((a, b) => a.final - b.final);
   const best = states[0];
-  const res = result(g, best, dest, intents, { failedStep });
+  const res = result(g, best, dest, intents, { failedStep, start });
   // Another reading that also reaches the site but turns somewhere else = worth a warning.
   const differs = (a, b) => { for (let x = a, y = b; x && y; x = x.parent, y = y.parent) if (x.node !== y.node) return true; return false; };
   res.alternatives = states.filter((st) => st !== best && st.final < best.final + 2 && st.endGap < 1 && differs(st, best)
@@ -503,7 +561,7 @@ function pinFor(g, j, to, nextKm) {
   return { lat: Math.round(la * 1e6) / 1e6, lon: Math.round(lo * 1e6) / 1e6 };
 }
 
-function result(g, best, dest, intents, { failedStep = null }) {
+function result(g, best, dest, intents, { failedStep = null, start = null }) {
   const chain = [];
   for (let x = best; x; x = x.parent) chain.unshift(x);
   const pins = intents.map(() => null);
@@ -551,12 +609,29 @@ function result(g, best, dest, intents, { failedStep = null }) {
     notes.unshift(`The road in step ${lastDone + 1} ends on the map ${round(best.short)} km short of the ${round(intents[lastDone].km)} km in the directions, so it is probably missing from the map${failedStep != null ? ` (and so is step ${failedStep + 1})` : ''}. The site isn't placed.`);
     if (failedStep == null) failedStep = intents.length - 1;
   }
-  const ok = (failedStep == null || lastOnly) && endGap < 1.5 && !(!dest && best.short);
+  let ok = (failedStep == null || lastOnly) && endGap < 1.5 && !(!dest && best.short);
+  // Finding the site, a reading can fit every step and still be nonsense: with distances missing
+  // it can wander anywhere ("Fox Creek", Dec 28: 23 km of turns that ended back in town). Not a ★.
+  let unsure = false;
+  if (ok && !dest) {
+    const driven = best.endKm ?? best.odo, home = start ? haversine(start, end) : Infinity;
+    const guessed = chainSteps(best).filter((st) => st.step < intents.length - 1 && intents[st.step].km == null && !st.named).length;
+    if (driven >= 8 && home < Math.max(1.5, 0.2 * driven)) {
+      unsure = true;
+      notes.unshift(`These steps drive ${round(driven)} km and end ${round(home)} km from where they start, so the map's best fit is probably wrong. Check the distances, or place the site yourself.`);
+    } else if (guessed >= 2) {
+      unsure = true;
+      notes.unshift(`${guessed} steps have no distance, so the map can't tell which turns they mean. Add the km to those steps, or place the site yourself.`);
+    }
+    if (unsure) ok = false;
+  }
   if (lastOnly) notes.unshift(`The last turn (step ${failedStep + 1}) isn't on the map, probably the lease road. The site pin covers it.`);
   else if (failedStep != null && !(!dest && best.short)) notes.unshift(`Couldn't find step ${failedStep + 1} on the map${intents[failedStep].side ? ` (a ${intents[failedStep].side} turn)` : ''}. That road may be missing from the map: set the remaining pins yourself.`);
   else if (endGap >= 1.5) notes.unshift(`The best match ends ${round(endGap)} km from the site, so these pins are probably wrong. Check the distances, or set the start point on the map.`);
-  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0, end, short: dest ? 0 : round(best.short || 0) };
+  return { ok, pins, line, endKm: round(best.endKm ?? best.odo), endGap: round(endGap), failedStep, notes, alternatives: 0, end, short: dest ? 0 : round(best.short || 0), unsure };
 }
+/** The states of a reading, step by step. */
+function chainSteps(best) { const out = []; for (let x = best; x; x = x.parent) out.unshift(x); return out; }
 
 const round = (x) => Math.round(x * 10) / 10;
 
